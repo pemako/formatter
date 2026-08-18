@@ -9,6 +9,9 @@ dist/
 *.swp
 *~
 
+# 性能测试用的样本数据（几十 MB，自己 gen 就有）
+test-data/
+
 # 临时产物
 *.log
 /tmp/

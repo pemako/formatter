@@ -6,12 +6,16 @@
  * 这个脚本用来确认它们现在是有界的。
  *
  *   node scripts/tree-perf.js test-2mb.json test-10mb.json
+ *   node scripts/tree-perf.js --dir /tmp/data test-2mb.json
+ *   node scripts/tree-perf.js /abs/path/to/some.json
  *
- * 测试数据放在 ~/Desktop/formatter-test-data/，需要 jsdom。
+ * 文件名可以是相对于数据目录的名字，也可以是绝对路径。
+ * 数据目录优先级：--dir 参数 > FORMATTER_TEST_DATA 环境变量 > ./test-data
+ * 需要 jsdom。
  */
 import { JSDOM } from 'jsdom'
 import fs from 'node:fs'
-import os from 'node:os'
+import path from 'node:path'
 import { parse } from '../src/lib/parser.js'
 import { stats } from '../src/lib/formatter.js'
 import { TreeView } from '../src/lib/tree.js'
@@ -23,11 +27,40 @@ w.Element.prototype.scrollIntoView = function () {}
 globalThis.document = w.document
 globalThis.window = w
 
-const files = process.argv.slice(2)
-const dir = os.homedir() + '/Desktop/formatter-test-data/'
+/* ── 命令行 ──────────────────────────────────────────── */
+
+const argv = process.argv.slice(2)
+let dir = process.env.FORMATTER_TEST_DATA || 'test-data'
+const files = []
+
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === '--dir' || argv[i] === '-d') {
+    dir = argv[++i]
+    if (!dir) {
+      console.error('--dir 后面要跟目录路径')
+      process.exit(1)
+    }
+    continue
+  }
+  files.push(argv[i])
+}
+
+if (!files.length) {
+  console.error(
+    '用法：node scripts/tree-perf.js [--dir <目录>] <文件> [<文件> ...]\n' +
+      '例：  node scripts/tree-perf.js test-2mb.json test-10mb.json',
+  )
+  process.exit(1)
+}
 
 for (const name of files) {
-  const json = fs.readFileSync(dir + name, 'utf8')
+  // 绝对路径直接用，否则当成数据目录下的文件名
+  const file = path.isAbsolute(name) ? name : path.join(path.resolve(dir), name)
+  if (!fs.existsSync(file)) {
+    console.error(`找不到文件：${file}`)
+    process.exit(1)
+  }
+  const json = fs.readFileSync(file, 'utf8')
   const node = parse(json).value
   const st = stats(node)
 

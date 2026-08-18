@@ -196,13 +196,24 @@ npm run test:watch # 改代码即时重跑
 定制的（直接打印实际值与期望值）。需要 `expect` 时从 vitest 引入即可，
 两者可以混用。
 
-性能测试单独跑：
+性能测试单独跑。先造样本，再跑：
 
 ```bash
+# 造样本（默认写到 ./test-data，已在 .gitignore 里）
+node scripts/gen-test-data.js 1 2 5 10 25
+node scripts/gen-test-data.js --out /tmp/data 25    # 或指定目录
+
+# 解析 / 序列化 / DOM 各环节耗时（自己造数据，不读样本）
 node scripts/perf-scale.js              # 默认 2 / 10 / 20 / 30 MB
 node scripts/perf-scale.js 2 50         # 指定档位
 
-node scripts/tree-perf.js test-2mb.json # 展开/折叠
+# 树形视图的展开 / 折叠
+node scripts/tree-perf.js test-2mb.json test-10mb.json
+node scripts/tree-perf.js --dir /tmp/data test-25mb.json
+node scripts/tree-perf.js /abs/path/to/some.json     # 绝对路径也认
 ```
 
-`tree-perf.js` 读 `~/Desktop/formatter-test-data/` 下的样本文件。
+数据目录都可以配：`--out` / `--dir` 参数优先，其次 `FORMATTER_TEST_DATA`
+环境变量，都没给就用 `./test-data`。
+
+注意应用的「打开文件」上限是 25 MB，比这更大的样本只能靠粘贴进去。
