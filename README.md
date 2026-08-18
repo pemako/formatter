@@ -2,7 +2,10 @@
 
 JSON 与 YAML 的格式化、校验、压缩、树形浏览，以及两种格式互转。
 
-前端纯静态，Vite 构建，无运行时依赖 —— 所有解析与渲染都在浏览器本地完成，不向外发任何请求。
+**https://f.mk4.top**
+
+纯静态，无运行时依赖。所有解析与渲染都在浏览器本地完成，不向外发任何请求 ——
+贴进去的数据不会离开你的机器。
 
 ## 功能
 
@@ -78,9 +81,9 @@ JSON 与 YAML 的格式化、校验、压缩、树形浏览，以及两种格式
 | 27.5 MB | 456 ms    | 839 ms    | —                      |
 | 41.3 MB | 590 ms    | 1276 ms   | —                      |
 
-解析是线性的，2 MB 只要几十毫秒。真正的开销是语法高亮：每个 token 包一层 `<span>`，每 MB 文本约产生 14 万个元素，浏览器要为每个都算布局。所以输出超过 **512 KB 就自动关闭高亮**、退回纯文本（内容一字不少，状态栏会说明原因）——文本视图切换从 189 ms 降到 30 ms。
+解析是线性的，2 MB 只要几十毫秒。真正的开销是语法高亮：每个 token 包一层 `<span>`，每 MB 文本约产生 14 万个元素，浏览器要为每个都算布局。所以输出超过 512 KB 就自动关闭高亮、退回纯文本（内容一字不少，状态栏会说明原因）——文本视图切换从 189 ms 降到 30 ms。
 
-512 KB 这条线是跨浏览器试出来的，**以 Firefox 为准**：
+512 KB 这条线是跨浏览器试出来的，以 Firefox 为准：
 
 | 阈值   | Firefox        | Safari |
 | ------ | -------------- | ------ |
@@ -92,12 +95,12 @@ JSON 与 YAML 的格式化、校验、压缩、树形浏览，以及两种格式
 
 剩下的几百毫秒是浏览器排版等宽文本的固有成本（实测 2 MB 纯文本裸布局就要 581 ms），与本项目的代码无关。
 
-**「全部展开 / 全部折叠」** 曾经是最容易卡死的地方，两个 bug：
+**「全部展开 / 全部折叠」** 是最容易写出平方级复杂度的地方，两处要当心：
 
-- `expandAll` 每轮都 `querySelectorAll` 整个正在膨胀的容器，是平方级 —— 1 MB 要 5.6 秒，2 MB 要 17 秒（数据翻倍，耗时翻三倍）。改成显式工作队列，每个节点只访问一次。
-- `collapseAll` 只给几万个节点加 class，DOM 全留着，之后每次查询都要从中筛。改成重建一棵最小的树。
+- `expandAll` 用显式工作队列，不要反复 `querySelectorAll` 整个容器 —— 展开会不断长出新节点，每轮全量扫是 O(n) × 轮数，1 MB 就要 5.6 秒、2 MB 要 17 秒。
+- `collapseAll` 重建一棵最小的树，而不是给几万个节点加 class —— 后者 DOM 全留着，之后每次查询都要从中筛。
 
-再加上节点预算（最多新建 5000 个 DOM 节点，单个分支不超过剩余预算的一半，广度优先推进），现在两个操作都与文件大小无关：
+配合节点预算（单次最多新建 5000 个 DOM 节点，单个分支不超过剩余预算的一半，广度优先推进），两个操作的耗时都与文件大小无关：
 
 | 输入  | 全部展开 | 全部折叠 | 展开后 DOM |
 | ----- | -------- | -------- | ---------- |
@@ -115,7 +118,7 @@ JSON 与 YAML 的格式化、校验、压缩、树形浏览，以及两种格式
 - 搜索走数据模型而非 DOM，因此折叠的分支也能命中。
 - 输入超过 200 000 字符时，自动格式化的防抖从 300 ms 放宽到 800 ms。
 
-**关于用 WASM 重写解析器**：帮助有限。2 MB 时解析只占 ~35 ms，而 DOM 布局要上千毫秒；把解析降到 5 ms 也省不下那一秒。真要继续优化，方向是虚拟滚动（只渲染视口内的行），而不是换解析器语言。
+**用 WASM 重写解析器？** 帮助有限。2 MB 时解析只占 ~35 ms，而 DOM 布局要上千毫秒；把解析降到 5 ms 也省不下那一秒。真要继续优化，方向是虚拟滚动（只渲染视口内的行），而不是换解析器语言。
 
 ## 项目结构
 
@@ -167,15 +170,15 @@ npm run format     # Prettier 格式化
 
 ## 部署
 
-线上地址：**https://f.mk4.top**（Cloudflare Pages）
+线上：**https://f.mk4.top**
 
-**发布新版本**：
+### Cloudflare Pages
 
 ```bash
-npm run deploy      # 等价于 npm run build && wrangler pages deploy dist --project-name f-mk4
+npm run deploy      # build + wrangler pages deploy
 ```
 
-首次配置做过的事，记下来备查：
+首次配置：
 
 ```bash
 npx wrangler login
@@ -183,9 +186,8 @@ npx wrangler pages project create f-mk4 --production-branch main
 npx wrangler pages deploy dist --project-name f-mk4
 ```
 
-自定义域名要在 Cloudflare 侧加一条 DNS：`f` CNAME → `f-mk4.pages.dev`，
-开代理（橙云）。Wrangler 4 已经移除了 `pages domain` 子命令，所以域名
-是走 API 加的：
+自定义域名分两步。DNS 侧加一条 `f` CNAME → `f-mk4.pages.dev`，开代理（橙云）；
+Pages 侧登记这个域名 —— Wrangler 4 没有 `pages domain` 子命令，走 API：
 
 ```bash
 curl -X POST \
@@ -194,25 +196,28 @@ curl -X POST \
   --data '{"name":"f.mk4.top"}'
 ```
 
-绑定后有几分钟处于证书签发中，这期间访问会返回 522 —— 是正常过渡状态，
-不是配置错了。另外 Cloudflare 开代理时权威 NS 会把 CNAME 拍平成 A 记录
-（CNAME flattening），`dig` 查到 A 记录不代表记录类型填错了。
+两点容易误判：
 
-**其他静态托管**：`npm run build` 之后把 `dist/` 整个目录扔上去就行，
-没有服务端依赖，所有处理都在浏览器本地完成。
+- 绑定后几分钟内访问返回 **522**，那是证书签发中的过渡状态，不用动配置。
+- 开代理时权威 NS 会把 CNAME 拍平成 A 记录（CNAME flattening），
+  所以 `dig` 查到 A 记录**不代表**类型填错了。
 
-**Docker**：
+### Docker
 
 ```bash
 docker build -t json-yaml-formatter .
 docker run -p 8080:80 json-yaml-formatter
-# 或者
+# 或
 docker compose up --build
 ```
 
-多阶段构建：第一阶段用 node 打包，第二阶段只留 nginx 与几十 KB 静态资源，
-最终镜像里没有 node 也没有 node_modules。nginx 配置见 `docker/nginx.conf`
-（带哈希的资源长缓存、`index.html` 不缓存、开 gzip）。
+多阶段构建：node 打包，nginx 托管，最终镜像里没有 node 也没有 node_modules。
+nginx 配置见 `docker/nginx.conf` —— 带哈希的资源长缓存、`index.html` 不缓存、
+开 gzip。
+
+### 其他静态托管
+
+`npm run build` 之后把 `dist/` 扔上去就行，没有服务端依赖。
 
 ## 测试
 
