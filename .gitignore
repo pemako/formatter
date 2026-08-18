@@ -1,0 +1,16 @@
+# 依赖：测试用的 jsdom 靠 `npm install --no-save jsdom` 临时装，不进仓库
+node_modules/
+package-lock.json
+package.json
+
+# 编辑器与系统
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*~
+
+# 临时产物
+*.log
+/tmp/
+.gstack

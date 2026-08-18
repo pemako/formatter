@@ -1,0 +1,838 @@
+/**
+ * 应用层：事件绑定、状态栏、行号、分栏拖动、主题与本地持久化。
+ *
+ * JSON 与 YAML 共用 parser.js 的节点树，所以「输入格式」与「输出格式」
+ * 是两个独立的选择，任意组合都能工作 —— 互相转换就是这么来的。
+ */
+(function () {
+  'use strict';
+
+  const { parse, JsonError } = window.JsonParser;
+  const { serialize, stats } = window.JsonFormatter;
+  const { TreeView } = window.JsonTree;
+  const Yaml = window.YamlFormat;
+
+  const $ = (id) => document.getElementById(id);
+
+  const dom = {
+    workspace:   document.querySelector('.workspace'),
+    input:       $('input'),
+    gutter:      $('gutter'),
+    editor:      $('editor'),
+    dropHint:    $('drop-hint'),
+    output:      $('output'),
+    viewTree:    $('view-tree'),
+    viewText:    $('view-text'),
+    outputCode:  $('output-code'),
+    statusbar:   $('statusbar'),
+    statusBadge: $('status-badge'),
+    statusMsg:   $('status-message'),
+    statusJump:  $('status-jump'),
+    inputStats:  $('input-stats'),
+    outputStats: $('output-stats'),
+    indent:      $('indent-select'),
+    sortKeys:    $('sort-keys'),
+    inputFormat: $('input-format'),
+    search:      $('tree-search'),
+    searchCount: $('search-count'),
+    fileInput:   $('file-input'),
+    toast:       $('toast'),
+    placeholder: $('placeholder'),
+  };
+
+  const STORAGE_KEY = 'json-formatter-prefs';
+
+  const state = {
+    view: 'tree',        // 'tree' | 'text'
+    outFormat: 'json',   // 'json' | 'yaml'，输出用哪种格式
+    inFormat: 'json',    // 最近一次实际用于解析的格式（自动识别的结果）
+    node: null,          // 最近一次成功解析的节点树
+    formatted: '',       // 与 node 对应的文本输出，供复制/下载
+    errorLine: 0,        // 出错行，用于行号高亮；0 表示无错
+    errorIndex: -1,
+    plainOnly: false,    // 输出过大，已降级为纯文本（不上高亮）
+  };
+
+  const tree = new TreeView(dom.viewTree, {
+    onCopyPath: (path) => copyText(path, `已复制路径 ${path}`),
+  });
+
+  /**
+   * 两个视图各自「上次画了什么」，用来避免重复渲染，也避免留下过期内容。
+   * text 存的是渲染时的参数指纹，tree 存的是节点本身（树形与输出格式无关）。
+   */
+  const rendered = { text: null, tree: null };
+
+  /** 文本视图的渲染指纹：格式、缩进、排序任一改变都要重画。 */
+  const renderKey = () =>
+    `${state.outFormat}|${dom.indent.value}|${dom.sortKeys.checked}`;
+
+  /** 让两个视图的缓存全部失效。 */
+  function invalidate() {
+    rendered.text = null;
+    rendered.tree = null;
+  }
+
+  /* ══ 格式识别与分派 ═════════════════════════════════ */
+
+  /**
+   * 猜输入是 JSON 还是 YAML。
+   * JSON 是 YAML 的子集，所以只在「明显是 JSON」时才判 JSON：
+   * 首个非空字符是 { 或 [，且不含 YAML 专属的行首语法。
+   */
+  function detectFormat(text) {
+    const trimmed = text.trim();
+    if (!trimmed) return 'json';
+
+    const first = trimmed[0];
+    if (first !== '{' && first !== '[') return 'yaml';
+
+    // { [ 开头也可能是 YAML 的流式集合外加注释、文档标记等
+    if (/^\s*(?:---|%YAML|#)/m.test(text)) return 'yaml';
+
+    // 试着按 JSON 解析：能过就是 JSON，过不了再让 YAML 试
+    try {
+      parse(trimmed, { lenient: false });
+      return 'json';
+    } catch (_) {
+      return 'yaml';
+    }
+  }
+
+  /** 当前应当使用的输入格式（auto 时现场识别）。 */
+  function resolveInFormat(text) {
+    const chosen = dom.inputFormat.value;
+    return chosen === 'auto' ? detectFormat(text) : chosen;
+  }
+
+  /** 按输出格式序列化节点树。 */
+  function emit(node, opts) {
+    const options = opts || {};
+    if (state.outFormat === 'yaml') {
+      return Yaml.serialize(node, {
+        // YAML 用空格数；Tab 不能作 YAML 缩进，退回 2 空格
+        indent: dom.indent.value === 'tab' ? 2 : Number(dom.indent.value),
+        sortKeys: dom.sortKeys.checked,
+        html: options.html,
+        flow: options.compact,
+      });
+    }
+    return serialize(node, {
+      indent: options.compact ? '' : currentIndent(),
+      sortKeys: dom.sortKeys.checked,
+      html: options.html,
+    });
+  }
+
+  const formatLabel = (f) => (f === 'yaml' ? 'YAML' : 'JSON');
+  const fileExt = () => (state.outFormat === 'yaml' ? 'yaml' : 'json');
+
+  /**
+   * 超过这个体积就不做语法高亮，直接上纯文本。
+   *
+   * 高亮会给每个 token 包一层 <span>。实测（Chromium，本机）：
+   *   1.4 MB 的 YAML → 21 万个 span → innerHTML 189ms + 布局 1039ms，明显卡顿
+   *   0.5 MB 左右    → 约 7 万个 span → 合计 300ms 以内，可以接受
+   * 所以线划在 512 KB。解析本身根本不是瓶颈（2 MB 的 JSON 解析只要 35ms），
+   * 真正的开销是 DOM：每 MB 文本大约产生 15 万个元素，浏览器要为每个都算布局。
+   * 更极端时高亮字符串还会撞上 V8 的字符串长度上限直接抛 RangeError。
+   * 大文件放弃颜色，保住可用性 —— 内容一个字不少，只是不上色。
+   */
+  const HIGHLIGHT_LIMIT = 512 * 1024;
+
+  /**
+   * 把文本写进输出区：小文件带高亮，大文件退回纯文本。
+   * @param {string} plain 已经算好的纯文本输出，避免重复序列化
+   * @returns {boolean} 是否上了高亮
+   */
+  function paintText(node, plain, opts) {
+    const options = opts || {};
+
+    if (plain.length > HIGHLIGHT_LIMIT) {
+      // textContent 不解析标记，浏览器只建一个文本节点，快且不会撞长度上限
+      dom.outputCode.textContent = plain;
+      state.plainOnly = true;
+      return false;
+    }
+    dom.outputCode.innerHTML = emit(node, { compact: options.compact, html: true });
+    state.plainOnly = false;
+    return true;
+  }
+
+  /** 降级成纯文本时给状态栏加一句说明，免得用户以为是坏了。 */
+  const plainOnlyNote = () =>
+    state.plainOnly ? `（内容较大，已关闭语法高亮以保持流畅）` : '';
+
+  /* ══ 偏好持久化 ═════════════════════════════════════ */
+
+  function loadPrefs() {
+    let prefs = {};
+    try {
+      prefs = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+    } catch (_) { /* 存储损坏就用默认值 */ }
+
+    if (prefs.indent) dom.indent.value = prefs.indent;
+    if (prefs.sortKeys) dom.sortKeys.checked = true;
+    if (prefs.inputFormat) dom.inputFormat.value = prefs.inputFormat;
+    if (prefs.outFormat === 'yaml') setOutFormat('yaml', { silent: true });
+    if (prefs.theme) document.documentElement.dataset.theme = prefs.theme;
+    else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      document.documentElement.dataset.theme = 'dark';
+    }
+    if (prefs.view === 'text') switchView('text');
+    if (typeof prefs.paneRatio === 'number') applyRatio(prefs.paneRatio);
+    syncThemeIcon();
+  }
+
+  function savePrefs() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        indent: dom.indent.value,
+        sortKeys: dom.sortKeys.checked,
+        inputFormat: dom.inputFormat.value,
+        outFormat: state.outFormat,
+        theme: document.documentElement.dataset.theme,
+        view: state.view,
+        paneRatio: state.paneRatio,
+      }));
+    } catch (_) { /* 隐私模式下写不进去，忽略 */ }
+  }
+
+  /* ══ 状态栏与提示 ═══════════════════════════════════ */
+
+  function setStatus(kind, badge, message, jumpIndex) {
+    dom.statusbar.dataset.state = kind;
+    dom.statusBadge.textContent = badge;
+    dom.statusMsg.textContent = message;
+    dom.statusMsg.title = message;
+
+    const canJump = typeof jumpIndex === 'number' && jumpIndex >= 0;
+    dom.statusJump.hidden = !canJump;
+    state.errorIndex = canJump ? jumpIndex : -1;
+  }
+
+  let toastTimer = 0;
+  function toast(message) {
+    dom.toast.textContent = message;
+    dom.toast.classList.add('is-visible');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => dom.toast.classList.remove('is-visible'), 1800);
+  }
+
+  const formatBytes = (n) =>
+    n < 1024 ? `${n} B`
+    : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB`
+    : `${(n / 1024 / 1024).toFixed(2)} MB`;
+
+  const byteLength = (str) => new TextEncoder().encode(str).length;
+
+  function updateInputStats() {
+    const text = dom.input.value;
+    if (!text) { dom.inputStats.textContent = ''; return; }
+    const lines = text.split('\n').length;
+    dom.inputStats.textContent =
+      `${lines} 行 · ${text.length} 字符 · ${formatBytes(byteLength(text))}`;
+  }
+
+  function updateOutputStats() {
+    if (!state.node) { dom.outputStats.textContent = ''; return; }
+    const s = stats(state.node);
+    const size = byteLength(state.formatted);
+    dom.outputStats.textContent =
+      `${formatBytes(size)} · 深度 ${s.depth} · ` +
+      `对象 ${s.objects} · 数组 ${s.arrays} · 键 ${s.keys} · ` +
+      `字符串 ${s.strings} · 数字 ${s.numbers} · 布尔 ${s.booleans} · null ${s.nulls}`;
+  }
+
+  /* ══ 行号 ═══════════════════════════════════════════ */
+
+  let gutterLines = -1;
+
+  function renderGutter() {
+    const count = dom.input.value.split('\n').length;
+    if (count === gutterLines && !state.errorLine) return;
+    gutterLines = count;
+
+    // 用 <b> 逐行输出，才能给出错行单独上色
+    let html = '';
+    for (let i = 1; i <= count; i++) {
+      html += i === state.errorLine ? `<b class="is-error">${i}</b>` : `<b>${i}</b>`;
+    }
+    dom.gutter.innerHTML = html;
+    dom.gutter.style.minWidth = `${String(count).length * 8 + 24}px`;
+    dom.gutter.scrollTop = dom.input.scrollTop;
+  }
+
+  dom.input.addEventListener('scroll', () => {
+    dom.gutter.scrollTop = dom.input.scrollTop;
+  });
+
+  /* ══ 核心动作 ═══════════════════════════════════════ */
+
+  function currentIndent() {
+    const v = dom.indent.value;
+    return v === 'tab' ? '\t' : ' '.repeat(Number(v));
+  }
+
+  /**
+   * 解析输入。成功返回 {value, warnings}，失败返回 null 并更新状态栏。
+   * @param {boolean} lenient 是否启用容错解析（仅 JSON 有效，YAML 本身就宽松）
+   */
+  function parseInput(lenient) {
+    const text = dom.input.value;
+
+    if (!text.trim()) {
+      state.node = null;
+      state.formatted = '';
+      state.errorLine = 0;
+      dom.editor.classList.remove('has-error');
+      dom.output.classList.remove('has-content');
+      dom.viewTree.textContent = '';
+      dom.outputCode.textContent = '';
+      updateOutputStats();
+      renderGutter();
+      setStatus('idle', '就绪', '等待输入');
+      return null;
+    }
+
+    const inFormat = resolveInFormat(text);
+    state.inFormat = inFormat;
+
+    try {
+      const result = inFormat === 'yaml' ? Yaml.parse(text) : parse(text, { lenient });
+      state.errorLine = 0;
+      dom.editor.classList.remove('has-error');
+      return result;
+    } catch (err) {
+      if (!(err instanceof JsonError)) throw err;
+
+      state.node = null;
+      state.errorLine = err.line;
+      dom.editor.classList.add('has-error');
+      renderGutter();
+      setStatus('error', '无效',
+        `${formatLabel(inFormat)} 第 ${err.line} 行 第 ${err.column} 列：${err.message}`,
+        err.index);
+      return null;
+    }
+  }
+
+  /** 用当前设置重新渲染输出（不重新解析）。 */
+  function renderOutput() {
+    if (!state.node) return;
+
+    state.formatted = emit(state.node);
+    dom.output.classList.add('has-content');
+
+    if (state.view === 'text') {
+      paintText(state.node, state.formatted);
+      rendered.text = renderKey();
+    } else {
+      tree.render(state.node);
+      rendered.tree = state.node;
+      runSearch();
+    }
+    updateOutputStats();
+  }
+
+  function reportSuccess(warnings, verb) {
+    const from = formatLabel(state.inFormat);
+    const to = formatLabel(state.outFormat);
+    const conv = state.inFormat === state.outFormat ? from : `${from} → ${to}`;
+
+    if (warnings && warnings.length) {
+      const first = warnings[0];
+      const more = warnings.length > 1 ? `（共 ${warnings.length} 处）` : '';
+      setStatus('warn', '有警告', `第 ${first.line} 行：${first.message}${more}`, first.index);
+    } else {
+      setStatus('ok', '有效', `${verb}成功，${conv} 语法正确${plainOnlyNote()}`);
+    }
+  }
+
+  function doFormat() {
+    const result = parseInput(false);
+    if (!result) return;
+    state.node = result.value;
+    renderOutput();
+    reportSuccess(result.warnings, '格式化');
+  }
+
+  function doMinify() {
+    const result = parseInput(false);
+    if (!result) return;
+    state.node = result.value;
+
+    const minified = emit(state.node, { compact: true });
+    state.formatted = minified;
+
+    dom.output.classList.add('has-content');
+    switchView('text');
+    paintText(state.node, minified, { compact: true });
+    // 压缩输出不是常规渲染，指纹留空，切走再切回时会重新按当前设置排版
+    rendered.text = null;
+    rendered.tree = null;
+    updateOutputStats();
+
+    const before = byteLength(dom.input.value);
+    const after = byteLength(minified);
+    const saved = before > 0 ? Math.max(0, Math.round((1 - after / before) * 100)) : 0;
+    setStatus('ok', '已压缩',
+      `${formatBytes(before)} → ${formatBytes(after)}，减少 ${saved}%`);
+  }
+
+  function doValidate() {
+    const result = parseInput(false);
+    if (!result) return;
+    state.node = result.value;
+    renderOutput();
+
+    if (result.warnings.length) {
+      reportSuccess(result.warnings, '校验');
+    } else {
+      const s = stats(state.node);
+      setStatus('ok', '有效',
+        `${formatLabel(state.inFormat)} 语法正确 · 深度 ${s.depth} · ` +
+        `${s.objects} 个对象 · ${s.arrays} 个数组 · ${s.keys} 个键`);
+    }
+  }
+
+  /**
+   * 容错解析并把结果写回输入框。
+   * JSON 走 lenient 模式修常见手写问题；YAML 本身容错性就强，
+   * 这里等于「规范化重排」：统一缩进、引号策略、去掉注释。
+   */
+  function doRepair() {
+    const before = dom.input.value;
+    if (!before.trim()) { toast('没有内容可修复'); return; }
+
+    const inFormat = resolveInFormat(before);
+    state.inFormat = inFormat;
+
+    let result;
+    try {
+      result = inFormat === 'yaml' ? Yaml.parse(before) : parse(before, { lenient: true });
+    } catch (err) {
+      if (!(err instanceof JsonError)) throw err;
+      state.errorLine = err.line;
+      dom.editor.classList.add('has-error');
+      renderGutter();
+      setStatus('error', '无法修复',
+        `${formatLabel(inFormat)} 第 ${err.line} 行 第 ${err.column} 列：${err.message}`,
+        err.index);
+      return;
+    }
+
+    state.node = result.value;
+    // 写回输入框要用「输入格式」，否则会把输入框的内容换成另一种语言
+    const outFormat = state.outFormat;
+    state.outFormat = inFormat;
+    dom.input.value = emit(state.node);
+    state.outFormat = outFormat;
+
+    state.errorLine = 0;
+    dom.editor.classList.remove('has-error');
+    gutterLines = -1;
+    renderGutter();
+    updateInputStats();
+    renderOutput();
+
+    if (result.warnings.length) {
+      setStatus('ok', '已修复',
+        `修复了 ${result.warnings.length} 处问题：${result.warnings.map((w) => w.message).slice(0, 3).join('；')}`);
+      toast(`已修复 ${result.warnings.length} 处问题`);
+    } else {
+      setStatus('ok', '有效', '未发现需要修复的问题');
+      toast(inFormat === 'yaml' ? '已重新排版' : '无需修复');
+    }
+  }
+
+  /* ══ 视图切换 ═══════════════════════════════════════ */
+
+  function switchView(view) {
+    state.view = view;
+    dom.workspace.dataset.view = view;
+
+    document.querySelectorAll('.tab').forEach((tab) => {
+      tab.classList.toggle('is-active', tab.dataset.view === view);
+      tab.setAttribute('aria-selected', String(tab.dataset.view === view));
+    });
+    dom.viewTree.classList.toggle('is-active', view === 'tree');
+    dom.viewText.classList.toggle('is-active', view === 'text');
+
+    // 切到某个视图时才渲染它，省掉另一半的开销。
+    // rendered 记着每个视图上次画的是什么，不一致才重画：
+    // 文本视图跟着输出格式变，树形视图只跟着节点变（树与格式无关）。
+    if (state.node) {
+      if (view === 'text' && rendered.text !== renderKey()) {
+        // formatted 可能是压缩结果，这里按当前设置重算一份常规排版
+        state.formatted = emit(state.node);
+        paintText(state.node, state.formatted);
+        rendered.text = renderKey();
+      } else if (view === 'tree' && rendered.tree !== state.node) {
+        tree.render(state.node);
+        rendered.tree = state.node;
+        runSearch();
+      }
+    }
+    savePrefs();
+  }
+
+  /* ══ 搜索 ═══════════════════════════════════════════ */
+
+  function runSearch() {
+    const query = dom.search.value;
+    if (!query.trim()) {
+      tree.clearSearch();
+      dom.searchCount.textContent = '';
+      return;
+    }
+    const count = tree.search(query);
+    dom.searchCount.textContent = count
+      ? `${count}${tree.truncated ? '+' : ''} 个结果`
+      : '无结果';
+    if (count) tree.step(1);
+    updateSearchLabel();
+  }
+
+  function updateSearchLabel() {
+    if (!tree.matches.length) return;
+    dom.searchCount.textContent =
+      `${tree.matchIndex + 1} / ${tree.matches.length}${tree.truncated ? '+' : ''}`;
+  }
+
+  /* ══ 复制 / 下载 / 文件 ═════════════════════════════ */
+
+  function copyText(text, okMessage) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text)
+        .then(() => toast(okMessage))
+        .catch(() => fallbackCopy(text, okMessage));
+    } else {
+      fallbackCopy(text, okMessage);
+    }
+  }
+
+  // file:// 下 navigator.clipboard 常常不可用，退回 execCommand
+  function fallbackCopy(text, okMessage) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;top:-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+    ta.remove();
+    toast(ok ? okMessage : '复制失败，请手动选择文本');
+  }
+
+  function loadFile(file) {
+    if (!file) return;
+
+    const MAX = 25 * 1024 * 1024;
+    if (file.size > MAX) {
+      setStatus('error', '文件过大', `${formatBytes(file.size)} 超过 25 MB 上限`);
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      dom.input.value = String(reader.result);
+      gutterLines = -1;
+      renderGutter();
+      updateInputStats();
+      doFormat();
+      toast(`已载入 ${file.name}`);
+    };
+    reader.onerror = () => setStatus('error', '读取失败', `无法读取 ${file.name}`);
+    reader.readAsText(file);
+  }
+
+  /* ══ 分栏拖动 ═══════════════════════════════════════ */
+
+  function applyRatio(ratio) {
+    const clamped = Math.min(0.85, Math.max(0.15, ratio));
+    state.paneRatio = clamped;
+    $('pane-input').style.flex = `1 1 ${clamped * 100}%`;
+    $('pane-output').style.flex = `1 1 ${(1 - clamped) * 100}%`;
+  }
+
+  function initSplitter() {
+    const splitter = $('splitter');
+    let dragging = false;
+
+    const move = (clientX) => {
+      const rect = dom.workspace.getBoundingClientRect();
+      applyRatio((clientX - rect.left) / rect.width);
+    };
+
+    splitter.addEventListener('pointerdown', (event) => {
+      dragging = true;
+      splitter.classList.add('is-dragging');
+      document.body.classList.add('is-resizing');
+      splitter.setPointerCapture(event.pointerId);
+    });
+
+    splitter.addEventListener('pointermove', (event) => {
+      if (dragging) move(event.clientX);
+    });
+
+    splitter.addEventListener('pointerup', (event) => {
+      dragging = false;
+      splitter.classList.remove('is-dragging');
+      document.body.classList.remove('is-resizing');
+      splitter.releasePointerCapture(event.pointerId);
+      savePrefs();
+    });
+
+    // 键盘也能调整，方便无鼠标操作
+    splitter.addEventListener('keydown', (event) => {
+      const step = 0.02;
+      if (event.key === 'ArrowLeft')  { applyRatio(state.paneRatio - step); savePrefs(); }
+      if (event.key === 'ArrowRight') { applyRatio(state.paneRatio + step); savePrefs(); }
+    });
+
+    splitter.addEventListener('dblclick', () => { applyRatio(0.5); savePrefs(); });
+  }
+
+  /* ══ 主题 ═══════════════════════════════════════════ */
+
+  function syncThemeIcon() {
+    const dark = document.documentElement.dataset.theme === 'dark';
+    document.querySelector('[data-theme-icon]').textContent = dark ? '☀️' : '🌙';
+    $('theme-toggle').title = dark ? '切换到亮色主题' : '切换到暗色主题';
+  }
+
+  /* ══ 示例数据 ═══════════════════════════════════════ */
+
+  const SAMPLE = `{
+  "name": "JSON Formatter",
+  "version": "1.0.0",
+  "released": "2026-08-18",
+  "features": ["格式化", "校验", "压缩", "树形浏览", "搜索"],
+  "settings": {
+    "indent": 2,
+    "sortKeys": false,
+    "theme": "auto",
+    "limits": { "maxFileSize": 26214400, "chunkSize": 200 }
+  },
+  "maintainers": [
+    { "name": "Ada", "commits": 128, "active": true },
+    { "name": "Lin", "commits": 47, "active": false, "note": null }
+  ],
+  "stats": { "downloads": 1048576, "rating": 4.8, "bigInt": 9007199254740993 }
+}`;
+
+  /* ══ 事件绑定 ═══════════════════════════════════════ */
+
+  $('btn-format').addEventListener('click', doFormat);
+  $('btn-minify').addEventListener('click', doMinify);
+  $('btn-validate').addEventListener('click', doValidate);
+  $('btn-repair').addEventListener('click', doRepair);
+
+  $('btn-sample').addEventListener('click', () => {
+    dom.input.value = SAMPLE;
+    gutterLines = -1;
+    renderGutter();
+    updateInputStats();
+    doFormat();
+  });
+
+  $('btn-clear').addEventListener('click', () => {
+    dom.input.value = '';
+    dom.search.value = '';
+    dom.searchCount.textContent = '';
+    gutterLines = -1;
+    renderGutter();
+    updateInputStats();
+    parseInput(false);
+    dom.input.focus();
+  });
+
+  $('btn-upload').addEventListener('click', () => dom.fileInput.click());
+  dom.fileInput.addEventListener('change', (event) => {
+    loadFile(event.target.files[0]);
+    event.target.value = '';       // 允许连续载入同一个文件
+  });
+
+  $('btn-copy').addEventListener('click', () => {
+    if (!state.formatted) { toast('没有可复制的内容'); return; }
+    copyText(state.formatted, '已复制到剪贴板');
+  });
+
+  $('btn-download').addEventListener('click', () => {
+    if (!state.formatted) { toast('没有可下载的内容'); return; }
+    const ext = fileExt();
+    const name = `formatted.${ext}`;
+    const mime = ext === 'yaml' ? 'text/yaml' : 'application/json';
+    const blob = new Blob([state.formatted], { type: `${mime};charset=utf-8` });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast(`已开始下载 ${name}`);
+  });
+
+  $('btn-expand').addEventListener('click', () => tree.expandAll());
+  $('btn-collapse').addEventListener('click', () => tree.collapseAll());
+
+  document.querySelectorAll('.tab').forEach((tab) => {
+    tab.addEventListener('click', () => switchView(tab.dataset.view));
+  });
+
+  /** 切换输出格式；silent 用于初始化时不触发重渲染与提示。 */
+  function setOutFormat(format, opts) {
+    const options = opts || {};
+    state.outFormat = format;
+
+    document.querySelectorAll('#output-format .seg-btn').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.format === format);
+    });
+
+    if (options.silent) return;
+
+    invalidate();                     // 缓存的是另一种格式，作废
+    renderOutput();
+    savePrefs();
+
+    if (state.node) {
+      const from = formatLabel(state.inFormat);
+      const to = formatLabel(format);
+      toast(from === to ? `输出为 ${to}` : `已转换为 ${to}（输入是 ${from}）`);
+    }
+  }
+
+  document.querySelectorAll('#output-format .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setOutFormat(btn.dataset.format));
+  });
+
+  dom.inputFormat.addEventListener('change', () => {
+    savePrefs();
+    if (dom.input.value.trim()) doFormat();
+  });
+
+  dom.indent.addEventListener('change', () => {
+    invalidate();                    // 缓存失效，切回另一个视图时重建
+    renderOutput();
+    savePrefs();
+  });
+
+  dom.sortKeys.addEventListener('change', () => {
+    invalidate();
+    renderOutput();
+    savePrefs();
+  });
+
+  $('theme-toggle').addEventListener('click', () => {
+    const root = document.documentElement;
+    root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    syncThemeIcon();
+    savePrefs();
+  });
+
+  // 出错时跳到对应位置并选中该字符
+  dom.statusJump.addEventListener('click', () => {
+    if (state.errorIndex < 0) return;
+    dom.input.focus();
+    dom.input.setSelectionRange(state.errorIndex, Math.min(state.errorIndex + 1, dom.input.value.length));
+
+    // 让出错行大致居中
+    const before = dom.input.value.slice(0, state.errorIndex).split('\n').length;
+    const lineHeight = parseFloat(getComputedStyle(dom.input).lineHeight) || 20;
+    dom.input.scrollTop = Math.max(0, (before - 1) * lineHeight - dom.input.clientHeight / 2);
+    dom.gutter.scrollTop = dom.input.scrollTop;
+  });
+
+  /* -- 输入：防抖自动格式化 -- */
+
+  let debounce = 0;
+  dom.input.addEventListener('input', () => {
+    renderGutter();
+    updateInputStats();
+    clearTimeout(debounce);
+    // 大输入时延长防抖，避免边打字边全量重解析
+    const delay = dom.input.value.length > 200000 ? 800 : 300;
+    debounce = setTimeout(doFormat, delay);
+  });
+
+  /* -- 搜索框 -- */
+
+  let searchDebounce = 0;
+  dom.search.addEventListener('input', () => {
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(runSearch, 200);
+  });
+
+  dom.search.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    tree.step(event.shiftKey ? -1 : 1);
+    updateSearchLabel();
+  });
+
+  $('search-next').addEventListener('click', () => { tree.step(1); updateSearchLabel(); });
+  $('search-prev').addEventListener('click', () => { tree.step(-1); updateSearchLabel(); });
+
+  /* -- 拖放文件 -- */
+
+  ['dragenter', 'dragover'].forEach((type) => {
+    dom.editor.addEventListener(type, (event) => {
+      event.preventDefault();
+      dom.editor.classList.add('is-dropping');
+    });
+  });
+
+  ['dragleave', 'dragend'].forEach((type) => {
+    dom.editor.addEventListener(type, (event) => {
+      if (event.target === dom.editor || event.target === dom.input) {
+        dom.editor.classList.remove('is-dropping');
+      }
+    });
+  });
+
+  dom.editor.addEventListener('drop', (event) => {
+    event.preventDefault();
+    dom.editor.classList.remove('is-dropping');
+    const file = event.dataTransfer.files && event.dataTransfer.files[0];
+    if (file) loadFile(file);
+  });
+
+  /* -- 快捷键 -- */
+
+  document.addEventListener('keydown', (event) => {
+    const mod = event.metaKey || event.ctrlKey;
+    if (!mod) return;
+
+    switch (event.key) {
+      case 'Enter':
+        event.preventDefault();
+        doFormat();
+        break;
+      case 'm':
+        event.preventDefault();
+        doMinify();
+        break;
+      case 'f':
+        if (state.view === 'tree') {
+          event.preventDefault();
+          dom.search.focus();
+          dom.search.select();
+        }
+        break;
+      case 's':
+        event.preventDefault();
+        $('btn-download').click();
+        break;
+    }
+  });
+
+  /* ══ 启动 ═══════════════════════════════════════════ */
+
+  loadPrefs();
+  if (state.paneRatio === undefined) applyRatio(0.5);
+  initSplitter();
+  renderGutter();
+  updateInputStats();
+  dom.input.focus();
+})();
