@@ -167,7 +167,38 @@ npm run format     # Prettier 格式化
 
 ## 部署
 
-**静态托管**：`npm run build` 之后把 `dist/` 整个目录扔上去就行，
+线上地址：**https://f.mk4.top**（Cloudflare Pages）
+
+**发布新版本**：
+
+```bash
+npm run deploy      # 等价于 npm run build && wrangler pages deploy dist --project-name f-mk4
+```
+
+首次配置做过的事，记下来备查：
+
+```bash
+npx wrangler login
+npx wrangler pages project create f-mk4 --production-branch main
+npx wrangler pages deploy dist --project-name f-mk4
+```
+
+自定义域名要在 Cloudflare 侧加一条 DNS：`f` CNAME → `f-mk4.pages.dev`，
+开代理（橙云）。Wrangler 4 已经移除了 `pages domain` 子命令，所以域名
+是走 API 加的：
+
+```bash
+curl -X POST \
+  "https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/pages/projects/f-mk4/domains" \
+  -H "Authorization: Bearer <TOKEN>" -H "Content-Type: application/json" \
+  --data '{"name":"f.mk4.top"}'
+```
+
+绑定后有几分钟处于证书签发中，这期间访问会返回 522 —— 是正常过渡状态，
+不是配置错了。另外 Cloudflare 开代理时权威 NS 会把 CNAME 拍平成 A 记录
+（CNAME flattening），`dig` 查到 A 记录不代表记录类型填错了。
+
+**其他静态托管**：`npm run build` 之后把 `dist/` 整个目录扔上去就行，
 没有服务端依赖，所有处理都在浏览器本地完成。
 
 **Docker**：
