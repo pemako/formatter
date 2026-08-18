@@ -100,6 +100,15 @@ function ok(cond, hint) {
   if (!cond) throw new Error(hint || '期望为真');
 }
 
+/**
+ * 等忙碌状态退掉。
+ * 内容超过 1 MB 时，格式化/切格式会先让出一帧显示忙碌指示再干活，
+ * 所以大文件的用例必须等它落定，否则读到的是中间态。
+ */
+function settle() {
+  return waitFor(() => !window.document.body.classList.contains('is-busy'), 10000);
+}
+
 /* ── 操作辅助 ─────────────────────────────────────────── */
 
 const click = (id) => $(id).dispatchEvent(new window.Event('click', { bubbles: true }));
@@ -414,7 +423,7 @@ test('清空后回到就绪状态', () => {
 
 /* ══ 11. 大文件降级 ══════════════════════════════════ */
 
-test('超过高亮阈值时退回纯文本，不生成海量 span', () => {
+test('超过高亮阈值时退回纯文本，不生成海量 span', async () => {
   // 造一个 > 2MB 的输出：高亮会膨胀 5 倍，真上 innerHTML 会产生几十万个元素
   const rows = [];
   for (let i = 0; i < 30000; i++) {
@@ -426,10 +435,13 @@ test('超过高亮阈值时退回纯文本，不生成海量 span', () => {
   setInput(big);
   setSelect('input-format', 'json');
   clickSeg('json');
+  await settle();
   click('btn-format');
+  await settle();
   eq(status().state, 'ok');
 
   clickTab('text');
+  await settle();
   const code = $('output-code');
   // 格式化（缩进 2）后的输出才是判断依据，它比输入大不少
   ok(code.textContent.length > 2 * 1024 * 1024,
@@ -437,16 +449,20 @@ test('超过高亮阈值时退回纯文本，不生成海量 span', () => {
   eq(code.querySelectorAll('span').length, 0, '大文件不该生成高亮 span');
 });
 
-test('大文件转 YAML 也走同样的降级路径', () => {
+test('大文件转 YAML 也走同样的降级路径', async () => {
   clickSeg('yaml');
+  await settle();
   clickTab('text');
+  await settle();
   const code = $('output-code');
-  ok(code.textContent.length > 1024 * 1024, '输出内容不完整');
+  ok(code.textContent.length > 1024 * 1024,
+     `输出只有 ${code.textContent.length} 字节`);
   eq(code.querySelectorAll('span').length, 0, '大文件不该生成高亮 span');
 });
 
-test('小文件仍然有高亮', () => {
+test('小文件仍然有高亮', async () => {
   click('btn-clear');
+  await settle();
   eq(run('{"a":1}', { inFormat: 'json', outFormat: 'json' }), '{\n  "a": 1\n}');
   ok($('output-code').querySelectorAll('span').length > 0, '小文件应该有高亮 span');
 });

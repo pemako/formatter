@@ -18,6 +18,7 @@
     workspace:   document.querySelector('.workspace'),
     input:       $('input'),
     gutter:      $('gutter'),
+    gutterRows:  $('gutter-rows'),
     editor:      $('editor'),
     dropHint:    $('drop-hint'),
     output:      $('output'),
@@ -67,10 +68,13 @@
   const renderKey = () =>
     `${state.outFormat}|${dom.indent.value}|${dom.sortKeys.checked}`;
 
-  /** 让两个视图的缓存全部失效。 */
+  /**
+   * 作废文本视图的缓存。
+   * 只动 text：树形视图画的是节点树，与输出格式、缩进、排序都无关，
+   * 跟着一起重建纯属浪费（大文件下这一下就是明显的卡顿）。
+   */
   function invalidate() {
     rendered.text = null;
-    rendered.tree = null;
   }
 
   /* ══ 格式识别与分派 ═════════════════════════════════ */
@@ -163,6 +167,48 @@
   const plainOnlyNote = () =>
     state.plainOnly ? `（内容较大，已关闭语法高亮以保持流畅）` : '';
 
+  /* ══ 忙碌指示 ═══════════════════════════════════════ */
+
+  /**
+   * 大文件的解析与渲染是同步的，会占住主线程。光设置一个「处理中」的样式没用 ——
+   * 浏览器要等当前任务让出后才会重绘，用户看到的仍然是一动不动的旧画面。
+   * 所以这里必须先让出一帧，等指示器真的画出来了再干活。
+   */
+  const BUSY_THRESHOLD = 1024 * 1024;   // 超过 1 MB 才值得显示，小文件一闪而过更烦
+
+  function setBusy(on) {
+    document.body.classList.toggle('is-busy', on);
+  }
+
+  /**
+   * 让出一帧，给浏览器机会把忙碌状态画出来。
+   * 两次 rAF 才保险：第一次回调时样式改动还没提交，第二次才确保已经绘制。
+   * 没有 rAF 的环境（老浏览器、测试宿主）退回 setTimeout。
+   */
+  const raf = window.requestAnimationFrame
+    ? (fn) => window.requestAnimationFrame(fn)
+    : (fn) => setTimeout(fn, 16);
+
+  const nextFrame = () => new Promise((resolve) => raf(() => raf(resolve)));
+
+  /**
+   * 包一层忙碌指示：内容够大就先显示指示器、让出一帧，再执行 job。
+   * @param {Function} job 同步任务
+   * @param {string} label 状态栏上显示的说明
+   */
+  async function withBusy(job, label) {
+    if (dom.input.value.length < BUSY_THRESHOLD) { job(); return; }
+
+    setBusy(true);
+    setStatus('busy', '处理中', label);
+    await nextFrame();
+    try {
+      job();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   /* ══ 偏好持久化 ═════════════════════════════════════ */
 
   function loadPrefs() {
@@ -246,25 +292,100 @@
 
   /* ══ 行号 ═══════════════════════════════════════════ */
 
+  /**
+   * 行号槽只渲染视口内的那些行。
+   *
+   * 之前是每行一个 <b> 全量输出，20 MB 输入有 100 万行 —— 光把这些元素塞进
+   * innerHTML 就要 3.6 秒，而且每次输入、格式化、切格式都会重来一遍，整个
+   * 页面看起来就是卡死。改成只画看得见的部分（几十行），代价与文件大小无关。
+   *
+   * 做法：行号槽自身不滚动，只把可见区间那几十个 <b> 用 transform 平移到位，
+   * 平移量里减掉 textarea 的 scrollTop，视觉上就跟着一起滚。
+   */
+  const GUTTER_OVERSCAN = 10;          // 视口上下各多画几行，滚动时不露白
+
   let gutterLines = -1;
+  let gutterFirst = -1;                // 当前已渲染区间的首行，避免重复绘制
+  let gutterLineHeight = 0;
 
-  function renderGutter() {
-    const count = dom.input.value.split('\n').length;
-    if (count === gutterLines && !state.errorLine) return;
-    gutterLines = count;
-
-    // 用 <b> 逐行输出，才能给出错行单独上色
-    let html = '';
-    for (let i = 1; i <= count; i++) {
-      html += i === state.errorLine ? `<b class="is-error">${i}</b>` : `<b>${i}</b>`;
+  /** 量一次行高（跟着 CSS 走，不硬编码）。只在首次与窗口尺寸变化时重新测。 */
+  function lineHeight() {
+    if (!gutterLineHeight) {
+      const h = parseFloat(getComputedStyle(dom.input).lineHeight);
+      gutterLineHeight = Number.isFinite(h) && h > 0 ? h : 20;
     }
-    dom.gutter.innerHTML = html;
-    dom.gutter.style.minWidth = `${String(count).length * 8 + 24}px`;
-    dom.gutter.scrollTop = dom.input.scrollTop;
+    return gutterLineHeight;
   }
 
-  dom.input.addEventListener('scroll', () => {
-    dom.gutter.scrollTop = dom.input.scrollTop;
+  /**
+   * textarea 的可视高度。
+   * clientHeight 会触发同步布局，大文件下代价极高，所以缓存起来：
+   * 它只受窗口尺寸与分栏位置影响，跟内容多少无关。
+   */
+  let gutterViewport = 0;
+  function viewportHeight() {
+    if (!gutterViewport) gutterViewport = dom.input.clientHeight || 400;
+    return gutterViewport;
+  }
+
+  /**
+   * @param {boolean} [force] 行数没变也强制重画（出错行变化时要用）
+   */
+  function renderGutter(force) {
+    const count = dom.input.value.split('\n').length;
+    const changed = count !== gutterLines;
+    gutterLines = count;
+
+    if (changed || force) {
+      gutterFirst = -1;                // 区间作废，下面必然重画
+      dom.gutter.style.minWidth = `${String(count).length * 8 + 24}px`;
+    }
+
+    // 内容刚变时读 scrollTop 会强制浏览器完成整个 textarea 的排版 ——
+    // 20 MB 要 3 秒多，而且是同步阻塞的，用户看到的就是「卡死」。
+    // 所以这一趟先按 scrollTop = 0 画（内容换新，视图本来也回到顶部），
+    // 真正的位置留到下一帧校正，那时排版已经算完，读取是免费的。
+    if (changed) {
+      paintGutter(0);
+      raf(() => paintGutter());
+      return;
+    }
+    paintGutter();
+  }
+
+  /**
+   * 把可见区间的行号画出来。
+   * @param {number} [scrollTop] 指定滚动位置；省略则读实际值（可能触发布局）
+   */
+  function paintGutter(scrollTop) {
+    const lh = lineHeight();
+    const top = scrollTop === undefined ? dom.input.scrollTop : scrollTop;
+    const visible = Math.ceil(viewportHeight() / lh) + GUTTER_OVERSCAN * 2;
+
+    const first = Math.max(1, Math.floor(top / lh) - GUTTER_OVERSCAN + 1);
+    const last = Math.min(gutterLines, first + visible);
+
+    // 区间没变就只需要更新平移量，不必重建元素
+    if (first !== gutterFirst) {
+      gutterFirst = first;
+      let html = '';
+      for (let i = first; i <= last; i++) {
+        html += i === state.errorLine ? `<b class="is-error">${i}</b>` : `<b>${i}</b>`;
+      }
+      dom.gutterRows.innerHTML = html;
+    }
+    // 首行的文档坐标减去已滚动的距离 = 它该出现在槽内的位置
+    dom.gutterRows.style.transform = `translateY(${(first - 1) * lh - top}px)`;
+  }
+
+  dom.input.addEventListener('scroll', paintGutter);
+
+  // 视口高度变了，可见行数也变；行高也可能因字体加载而改变
+  window.addEventListener('resize', () => {
+    gutterViewport = 0;
+    gutterLineHeight = 0;
+    gutterFirst = -1;
+    paintGutter();
   });
 
   /* ══ 核心动作 ═══════════════════════════════════════ */
@@ -327,7 +448,8 @@
     if (state.view === 'text') {
       paintText(state.node, state.formatted);
       rendered.text = renderKey();
-    } else {
+    } else if (rendered.tree !== state.node) {
+      // 节点没换过就不必重建树；切输出格式、改缩进都不影响树形结构
       tree.render(state.node);
       rendered.tree = state.node;
       runSearch();
@@ -350,50 +472,56 @@
   }
 
   function doFormat() {
-    const result = parseInput(false);
-    if (!result) return;
-    state.node = result.value;
-    renderOutput();
-    reportSuccess(result.warnings, '格式化');
+    return withBusy(() => {
+      const result = parseInput(false);
+      if (!result) return;
+      state.node = result.value;
+      renderOutput();
+      reportSuccess(result.warnings, '格式化');
+    }, '正在解析并格式化…');
   }
 
   function doMinify() {
-    const result = parseInput(false);
-    if (!result) return;
-    state.node = result.value;
+    return withBusy(() => {
+      const result = parseInput(false);
+      if (!result) return;
+      state.node = result.value;
 
-    const minified = emit(state.node, { compact: true });
-    state.formatted = minified;
+      const minified = emit(state.node, { compact: true });
+      state.formatted = minified;
 
-    dom.output.classList.add('has-content');
-    switchView('text');
-    paintText(state.node, minified, { compact: true });
-    // 压缩输出不是常规渲染，指纹留空，切走再切回时会重新按当前设置排版
-    rendered.text = null;
-    rendered.tree = null;
-    updateOutputStats();
+      dom.output.classList.add('has-content');
+      switchView('text');
+      paintText(state.node, minified, { compact: true });
+      // 压缩输出不是常规排版，指纹留空，切走再切回会按当前设置重排。
+      // 树形不受影响，所以不动 rendered.tree。
+      rendered.text = null;
+      updateOutputStats();
 
-    const before = byteLength(dom.input.value);
-    const after = byteLength(minified);
-    const saved = before > 0 ? Math.max(0, Math.round((1 - after / before) * 100)) : 0;
-    setStatus('ok', '已压缩',
-      `${formatBytes(before)} → ${formatBytes(after)}，减少 ${saved}%`);
+      const before = byteLength(dom.input.value);
+      const after = byteLength(minified);
+      const saved = before > 0 ? Math.max(0, Math.round((1 - after / before) * 100)) : 0;
+      setStatus('ok', '已压缩',
+        `${formatBytes(before)} → ${formatBytes(after)}，减少 ${saved}%`);
+    }, '正在压缩…');
   }
 
   function doValidate() {
-    const result = parseInput(false);
-    if (!result) return;
-    state.node = result.value;
-    renderOutput();
+    return withBusy(() => {
+      const result = parseInput(false);
+      if (!result) return;
+      state.node = result.value;
+      renderOutput();
 
-    if (result.warnings.length) {
-      reportSuccess(result.warnings, '校验');
-    } else {
-      const s = stats(state.node);
-      setStatus('ok', '有效',
-        `${formatLabel(state.inFormat)} 语法正确 · 深度 ${s.depth} · ` +
-        `${s.objects} 个对象 · ${s.arrays} 个数组 · ${s.keys} 个键`);
-    }
+      if (result.warnings.length) {
+        reportSuccess(result.warnings, '校验');
+      } else {
+        const s = stats(state.node);
+        setStatus('ok', '有效',
+          `${formatLabel(state.inFormat)} 语法正确 · 深度 ${s.depth} · ` +
+          `${s.objects} 个对象 · ${s.arrays} 个数组 · ${s.keys} 个键`);
+      }
+    }, '正在校验…');
   }
 
   /**
@@ -431,8 +559,7 @@
 
     state.errorLine = 0;
     dom.editor.classList.remove('has-error');
-    gutterLines = -1;
-    renderGutter();
+    renderGutter(true);
     updateInputStats();
     renderOutput();
 
@@ -464,9 +591,15 @@
     // 文本视图跟着输出格式变，树形视图只跟着节点变（树与格式无关）。
     if (state.node) {
       if (view === 'text' && rendered.text !== renderKey()) {
-        // formatted 可能是压缩结果，这里按当前设置重算一份常规排版
-        state.formatted = emit(state.node);
-        paintText(state.node, state.formatted);
+        // formatted 可能是压缩结果，这里按当前设置重算一份常规排版。
+        // 大文件走忙碌路径，算完把状态栏从「处理中」还原。
+        const prev = { kind: dom.statusbar.dataset.state, badge: dom.statusBadge.textContent,
+                       msg: dom.statusMsg.textContent };
+        withBusy(() => {
+          state.formatted = emit(state.node);
+          paintText(state.node, state.formatted);
+          setStatus(prev.kind, prev.badge, prev.msg);
+        }, '正在排版…');
         rendered.text = renderKey();
       } else if (view === 'tree' && rendered.tree !== state.node) {
         tree.render(state.node);
@@ -534,16 +667,33 @@
       return;
     }
 
+    // 读文件本身是异步的，但之后的解析与渲染是同步的，所以整段都算「忙」。
+    // 大文件先把指示器摆出来，用户才知道点下去有反应了。
+    const big = file.size >= BUSY_THRESHOLD;
+    if (big) {
+      setBusy(true);
+      setStatus('busy', '读取中', `正在读取 ${file.name}（${formatBytes(file.size)}）…`);
+    }
+
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       dom.input.value = String(reader.result);
-      gutterLines = -1;
-      renderGutter();
+      renderGutter(true);
       updateInputStats();
-      doFormat();
+
+      if (big) {
+        setStatus('busy', '处理中', `正在解析 ${file.name}…`);
+        await nextFrame();          // 让「处理中」先画出来
+      }
+      setBusy(false);               // doFormat 内部会按需再开一次
+
+      await doFormat();
       toast(`已载入 ${file.name}`);
     };
-    reader.onerror = () => setStatus('error', '读取失败', `无法读取 ${file.name}`);
+    reader.onerror = () => {
+      setBusy(false);
+      setStatus('error', '读取失败', `无法读取 ${file.name}`);
+    };
     reader.readAsText(file);
   }
 
@@ -554,6 +704,7 @@
     state.paneRatio = clamped;
     $('pane-input').style.flex = `1 1 ${clamped * 100}%`;
     $('pane-output').style.flex = `1 1 ${(1 - clamped) * 100}%`;
+    gutterViewport = 0;              // 输入面板宽高变了，缓存的可视高度作废
   }
 
   function initSplitter() {
@@ -631,8 +782,7 @@
 
   $('btn-sample').addEventListener('click', () => {
     dom.input.value = SAMPLE;
-    gutterLines = -1;
-    renderGutter();
+    renderGutter(true);
     updateInputStats();
     doFormat();
   });
@@ -641,8 +791,7 @@
     dom.input.value = '';
     dom.search.value = '';
     dom.searchCount.textContent = '';
-    gutterLines = -1;
-    renderGutter();
+    renderGutter(true);
     updateInputStats();
     parseInput(false);
     dom.input.focus();
@@ -693,14 +842,21 @@
     if (options.silent) return;
 
     invalidate();                     // 缓存的是另一种格式，作废
-    renderOutput();
     savePrefs();
 
-    if (state.node) {
+    return withBusy(() => {
+      renderOutput();
+      if (!state.node) return;
+
       const from = formatLabel(state.inFormat);
       const to = formatLabel(format);
+      // withBusy 把状态栏改成了「处理中」，这里要还原成结果说明
+      setStatus('ok', '有效',
+        from === to
+          ? `输出为 ${to}${plainOnlyNote()}`
+          : `已转换为 ${to}（输入是 ${from}）${plainOnlyNote()}`);
       toast(from === to ? `输出为 ${to}` : `已转换为 ${to}（输入是 ${from}）`);
-    }
+    }, `正在转换为 ${formatLabel(format)}…`);
   }
 
   document.querySelectorAll('#output-format .seg-btn').forEach((btn) => {

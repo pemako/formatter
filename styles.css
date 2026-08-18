@@ -396,6 +396,20 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   overflow: hidden;
   user-select: none;
   min-width: 44px;
+  /* rows 绝对定位叠在里面，这里建立定位上下文 */
+  position: relative;
+}
+
+/*
+ * 只装可见区间的那几十个 <b>。
+ * 行号槽自身不滚动（overflow: hidden），完全靠 transform 跟随 textarea ——
+ * 这样无论文件多大，DOM 里始终只有几十个元素。
+ */
+.gutter-rows {
+  position: absolute;
+  top: 10px;
+  right: 8px;
+  will-change: transform;
 }
 
 .gutter b {
@@ -630,6 +644,7 @@ mark.hit.is-current {
 .statusbar[data-state="ok"]    .status-badge { background: var(--ok-soft);   color: var(--ok); }
 .statusbar[data-state="error"] .status-badge { background: var(--err-soft);  color: var(--err); }
 .statusbar[data-state="warn"]  .status-badge { background: var(--warn-soft); color: var(--warn); }
+.statusbar[data-state="busy"]  .status-badge { background: var(--accent-soft); color: var(--accent); }
 
 .status-message {
   flex: 1 1 auto;
@@ -681,4 +696,47 @@ mark.hit.is-current {
   .pane { flex: 1 1 50% !important; width: auto !important; }
   .splitter { display: none; }
   .topbar { height: auto; padding: 6px 10px; flex-wrap: wrap; }
+}
+
+
+/* ══ 忙碌指示 ══════════════════════════════════════════ */
+
+/*
+ * 大文件的解析与渲染占住主线程，期间页面无法响应。
+ * 这里做两件事：光标变 progress 表示「在忙」，输出区压暗并盖一层转圈，
+ * 让用户知道点击生效了、正在算 —— 而不是以为卡死了。
+ */
+body.is-busy { cursor: progress; }
+body.is-busy .btn,
+body.is-busy .seg-btn,
+body.is-busy .tab { pointer-events: none; opacity: .6; }
+
+body.is-busy .output::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: color-mix(in srgb, var(--pane-bg) 70%, transparent);
+}
+
+body.is-busy .output::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 6;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  border: 3px solid var(--border-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin .7s linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* 尊重「减少动态效果」的系统设置：不转圈，只保留静态指示 */
+@media (prefers-reduced-motion: reduce) {
+  body.is-busy .output::before { animation: none; }
 }
