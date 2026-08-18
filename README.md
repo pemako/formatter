@@ -2,7 +2,7 @@
 
 仿 [jsonformatter.org](https://jsonformatter.org/) 的在线工具：JSON 与 YAML 的格式化、校验、压缩、树形浏览，以及两种格式互转。
 
-纯静态页面，无构建步骤、无运行时依赖。直接双击 `index.html` 即可使用。
+前端纯静态，Vite 构建，无运行时依赖 —— 所有解析与渲染都在浏览器本地完成，不向外发任何请求。
 
 ## 功能
 
@@ -14,16 +14,16 @@
 
 **修复** — JSON 走容错解析，修常见手写问题；YAML 本身容错性强，等于「规范化重排」（统一缩进与引号策略、去掉注释）。结果写回输入框时用的是**输入**格式，不会把输入框换成另一种语言。
 
-| 输入 | 修复为 |
-|---|---|
-| `{'a': 'b'}` | `{"a": "b"}` |
-| `{a: 1}` | `{"a": 1}` |
-| `{"a":1,}` / `[1,2,]` | 去掉尾随逗号 |
-| `// 注释`、`/* 注释 */` | 删除 |
+| 输入                                  | 修复为                            |
+| ------------------------------------- | --------------------------------- |
+| `{'a': 'b'}`                          | `{"a": "b"}`                      |
+| `{a: 1}`                              | `{"a": 1}`                        |
+| `{"a":1,}` / `[1,2,]`                 | 去掉尾随逗号                      |
+| `// 注释`、`/* 注释 */`               | 删除                              |
 | `True` / `None` / `NaN` / `undefined` | `true` / `null` / `null` / `null` |
-| `+1` / `.5` / `01` / `2.` | `1` / `0.5` / `1` / `2` |
-| `{"a":1 "b":2}` | 补上缺失的逗号 |
-| 字符串里的裸换行 | 转义为 `\n` |
+| `+1` / `.5` / `01` / `2.`             | `1` / `0.5` / `1` / `2`           |
+| `{"a":1 "b":2}`                       | 补上缺失的逗号                    |
+| 字符串里的裸换行                      | 转义为 `\n`                       |
 
 结构性错误（括号不闭合等）仍会正常报错，不会硬猜。
 
@@ -35,12 +35,12 @@
 
 ## 快捷键
 
-| 键 | 作用 |
-|---|---|
-| `Ctrl/Cmd + Enter` | 格式化 |
-| `Ctrl/Cmd + M` | 压缩 |
-| `Ctrl/Cmd + F` | 聚焦搜索框（树形视图下） |
-| `Ctrl/Cmd + S` | 下载 |
+| 键                        | 作用                      |
+| ------------------------- | ------------------------- |
+| `Ctrl/Cmd + Enter`        | 格式化                    |
+| `Ctrl/Cmd + M`            | 压缩                      |
+| `Ctrl/Cmd + F`            | 聚焦搜索框（树形视图下）  |
+| `Ctrl/Cmd + S`            | 下载                      |
 | `Enter` / `Shift + Enter` | 搜索框内跳下一个 / 上一个 |
 
 ## 实现要点
@@ -71,22 +71,22 @@
 
 瓶颈不在解析，在 DOM。实测（本机 Chromium）：
 
-| 输入 | JSON 解析 | YAML 解析 | 高亮后的 DOM |
-|---|---|---|---|
-| 2.7 MB | 48 ms | 98 ms | 40 万个元素，布局 ~1 s |
-| 13.7 MB | 227 ms | 476 ms | — |
-| 27.5 MB | 456 ms | 839 ms | — |
-| 41.3 MB | 590 ms | 1276 ms | — |
+| 输入    | JSON 解析 | YAML 解析 | 高亮后的 DOM           |
+| ------- | --------- | --------- | ---------------------- |
+| 2.7 MB  | 48 ms     | 98 ms     | 40 万个元素，布局 ~1 s |
+| 13.7 MB | 227 ms    | 476 ms    | —                      |
+| 27.5 MB | 456 ms    | 839 ms    | —                      |
+| 41.3 MB | 590 ms    | 1276 ms   | —                      |
 
 解析是线性的，2 MB 只要几十毫秒。真正的开销是语法高亮：每个 token 包一层 `<span>`，每 MB 文本约产生 14 万个元素，浏览器要为每个都算布局。所以输出超过 **512 KB 就自动关闭高亮**、退回纯文本（内容一字不少，状态栏会说明原因）——文本视图切换从 189 ms 降到 30 ms。
 
 512 KB 这条线是跨浏览器试出来的，**以 Firefox 为准**：
 
-| 阈值 | Firefox | Safari |
-|---|---|---|
-| 512 KB | 流畅 | 流畅 |
-| 1 MB | 一滑就卡住不动 | 流畅 |
-| 2 MB | 卡 | 卡 |
+| 阈值   | Firefox        | Safari |
+| ------ | -------------- | ------ |
+| 512 KB | 流畅           | 流畅   |
+| 1 MB   | 一滑就卡住不动 | 流畅   |
+| 2 MB   | 卡             | 卡     |
 
 引擎差异比想象的大，Safari 能吃下的量 Firefox 扛不住。所以别拿单一浏览器（尤其别只拿 Chromium）的数据放宽这个值 —— 上面那张耗时表就是 Chromium 上测的，它比 Firefox 宽容得多。
 
@@ -99,15 +99,16 @@
 
 再加上节点预算（最多新建 5000 个 DOM 节点，单个分支不超过剩余预算的一半，广度优先推进），现在两个操作都与文件大小无关：
 
-| 输入 | 全部展开 | 全部折叠 | 展开后 DOM |
-|---|---|---|---|
-| 2 MB | 471 ms | 104 ms | 5,215 |
-| 10 MB | 641 ms | 117 ms | 5,213 |
-| 15 MB | 595 ms | 113 ms | 5,213 |
+| 输入  | 全部展开 | 全部折叠 | 展开后 DOM |
+| ----- | -------- | -------- | ---------- |
+| 2 MB  | 471 ms   | 104 ms   | 5,215      |
+| 10 MB | 641 ms   | 117 ms   | 5,213      |
+| 15 MB | 595 ms   | 113 ms   | 5,213      |
 
 超出预算时状态栏会如实说明「只展开了前 N 个分支」，而不是假装全展开了 —— 要定位具体内容用搜索。
 
 其他措施：
+
 - 递归解析设 1000 层深度上限，超出给正常错误而不是 `RangeError`（实测浏览器栈在 3000～3500 层之间崩，Safari 更低）。
 - 自动识别格式时复用解析结果，不再为了判断格式白解析一遍（2 MB 省 30 ms 以上）。
 - 树形视图懒渲染：只有展开过的节点才创建 DOM，超长数组每批 200 条。2 MB 文件首屏只建 204 个节点。
@@ -116,44 +117,92 @@
 
 **关于用 WASM 重写解析器**：帮助有限。2 MB 时解析只占 ~35 ms，而 DOM 布局要上千毫秒；把解析降到 5 ms 也省不下那一秒。真要继续优化，方向是虚拟滚动（只渲染视口内的行），而不是换解析器语言。
 
-## 文件
+## 项目结构
 
 ```
-index.html       结构
-styles.css       样式（亮/暗双主题）
-parser.js        手写 JSON 解析器
-formatter.js     JSON 序列化（格式化 / 压缩 / 高亮）+ 统计
-yaml.js          YAML 解析与序列化
-tree.js          可折叠树形视图 + 搜索
-app.js           事件绑定、格式识别与分派、状态栏、行号、分栏、持久化
-perf-scale.js    分级性能测试（解析 / 序列化 / DOM）
-tree-perf.js     树形视图展开与折叠的性能测试
+index.html            页面结构（Vite 的入口）
+src/
+  app.js              事件绑定、格式识别与分派、状态栏、行号、分栏、持久化
+  styles.css          样式（亮/暗双主题）
+  lib/
+    parser.js         手写 JSON 解析器
+    formatter.js      JSON 序列化（格式化 / 压缩 / 高亮）+ 统计
+    yaml.js           YAML 解析与序列化
+    tree.js           可折叠树形视图 + 搜索
+tests/
+  helpers.js          断言辅助（test / eq / ok / throws）
+  parser.test.js      JSON 解析与序列化
+  yaml.test.js        YAML 解析、序列化、互转
+  tree.test.js        树形视图 DOM 层
+  app.test.js         应用层集成（双格式 UI）
+scripts/
+  perf-scale.js       分级性能测试（解析 / 序列化 / DOM）
+  tree-perf.js        树形视图展开与折叠的性能测试
+docker/nginx.conf     容器里的静态服务配置
 ```
+
+`src/lib/` 下四个模块是纯逻辑，不碰 DOM（`tree.js` 除外，它就是视图层），
+依赖关系没有环：
+
+```
+parser, formatter   无依赖
+yaml   → parser（Node、JsonError）+ formatter（escapeHtml）
+tree   → formatter（quote）
+app    → 以上全部
+```
+
+## 开发
+
+```bash
+npm install
+npm run dev        # 本地开发服务，改完即时生效
+npm run build      # 产出 dist/
+npm run preview    # 预览 dist/
+npm run format     # Prettier 格式化
+```
+
+`vite.config.js` 里 `base` 设为 `'./'`，所以 `dist/` 放在任何子目录都能跑，
+直接双击 `dist/index.html` 也能打开。部署到固定路径（比如 GitHub Pages 的
+`/formatter/`）时把它改成对应前缀即可。
+
+## 部署
+
+**静态托管**：`npm run build` 之后把 `dist/` 整个目录扔上去就行，
+没有服务端依赖，所有处理都在浏览器本地完成。
+
+**Docker**：
+
+```bash
+docker build -t json-yaml-formatter .
+docker run -p 8080:80 json-yaml-formatter
+# 或者
+docker compose up --build
+```
+
+多阶段构建：第一阶段用 node 打包，第二阶段只留 nginx 与几十 KB 静态资源，
+最终镜像里没有 node 也没有 node_modules。nginx 配置见 `docker/nginx.conf`
+（带哈希的资源长缓存、`index.html` 不缓存、开 gzip）。
 
 ## 测试
 
 ```bash
-node test.js         # JSON 解析与序列化，51 项，无依赖
-node test-yaml.js    # YAML 解析、序列化、互转，190 项，无依赖
-node test-tree.js    # 树形视图 DOM 层，45 项，需要 jsdom
-node test-app.js     # 应用层集成（双格式 UI），39 项，需要 jsdom
+npm test           # 326 项，一条命令跑完
+npm run test:watch # 改代码即时重跑
 ```
 
-后两个需要 jsdom：
+用 Vitest，DOM 相关的用例跑在 jsdom 环境下（`vite.config.js` 里配的）。
+断言辅助 `test / eq / ok / throws` 放在 `tests/helpers.js` —— 从原本的
+迷你框架保留下来的，这样迁移时不用逐条改写断言，报错信息也是为这个项目
+定制的（直接打印实际值与期望值）。需要 `expect` 时从 vitest 引入即可，
+两者可以混用。
+
+性能测试单独跑：
 
 ```bash
-npm install --no-save jsdom
-```
+node scripts/perf-scale.js              # 默认 2 / 10 / 20 / 30 MB
+node scripts/perf-scale.js 2 50         # 指定档位
 
-性能测试：
-
-```bash
-node perf-scale.js              # 默认 2 / 10 / 20 / 30 MB
-node perf-scale.js 2 50         # 指定档位
-
-node tree-perf.js test-2mb.json test-10mb.json   # 展开/折叠，需 jsdom
+node scripts/tree-perf.js test-2mb.json # 展开/折叠
 ```
 
 `tree-perf.js` 读 `~/Desktop/formatter-test-data/` 下的样本文件。
-
-所有测试文件都自带迷你断言框架，失败时打印实际值与期望值。

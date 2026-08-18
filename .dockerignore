@@ -1,0 +1,17 @@
+# 构建产物与依赖：镜像里会重新装、重新打
+node_modules/
+dist/
+
+# 版本控制与编辑器
+.git/
+.gitignore
+.vscode/
+.idea/
+.DS_Store
+.gstack
+
+# 文档与脚本：构建用不到
+README.md
+scripts/
+tests/
+*.log

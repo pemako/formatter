@@ -1,7 +1,6 @@
-# 依赖：测试用的 jsdom 靠 `npm install --no-save jsdom` 临时装，不进仓库
+# 依赖与构建产物
 node_modules/
-package-lock.json
-package.json
+dist/
 
 # 编辑器与系统
 .DS_Store

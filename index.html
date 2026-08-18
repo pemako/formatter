@@ -1,147 +1,188 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN" data-theme="light">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>JSON / YAML Formatter — 格式化 / 校验 / 压缩 / 互转</title>
-<meta name="description" content="在线 JSON 与 YAML 格式化、校验、压缩、树形浏览与互相转换工具。">
-<link rel="stylesheet" href="styles.css">
-</head>
-<body>
-
-<header class="topbar">
-  <div class="brand">
-    <span class="brand-mark">{ }</span>
-    <span class="brand-name">JSON / YAML Formatter</span>
-  </div>
-  <nav class="topbar-actions">
-    <label class="field">
-      <span>缩进</span>
-      <select id="indent-select">
-        <option value="2" selected>2 空格</option>
-        <option value="3">3 空格</option>
-        <option value="4">4 空格</option>
-        <option value="tab">Tab</option>
-      </select>
-    </label>
-    <label class="switch" title="按字典序排序对象的键">
-      <input type="checkbox" id="sort-keys">
-      <span>排序键</span>
-    </label>
-    <button class="icon-btn" id="theme-toggle" title="切换主题">
-      <span data-theme-icon>🌙</span>
-    </button>
-  </nav>
-</header>
-
-<main class="workspace" data-view="tree">
-  <!-- ── 输入面板 ───────────────────────────────────────── -->
-  <section class="pane" id="pane-input">
-    <div class="pane-head">
-      <div class="pane-title">
-        <h2>输入</h2>
-        <label class="field" title="留空则按内容自动判断">
-          <select id="input-format">
-            <option value="auto" selected>自动识别</option>
-            <option value="json">JSON</option>
-            <option value="yaml">YAML</option>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>JSON / YAML Formatter — 格式化 / 校验 / 压缩 / 互转</title>
+    <meta
+      name="description"
+      content="在线 JSON 与 YAML 格式化、校验、压缩、树形浏览与互相转换工具。"
+    />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">{ }</span>
+        <span class="brand-name">JSON / YAML Formatter</span>
+      </div>
+      <nav class="topbar-actions">
+        <label class="field">
+          <span>缩进</span>
+          <select id="indent-select">
+            <option value="2" selected>2 空格</option>
+            <option value="3">3 空格</option>
+            <option value="4">4 空格</option>
+            <option value="tab">Tab</option>
           </select>
         </label>
-      </div>
-      <div class="toolbar">
-        <button class="btn btn-primary" id="btn-format" title="格式化 (Ctrl+Enter)">格式化</button>
-        <button class="btn" id="btn-minify" title="压缩为一行">压缩</button>
-        <button class="btn" id="btn-validate" title="仅校验">校验</button>
-        <button class="btn" id="btn-repair" title="尝试修复单引号、尾随逗号、注释等常见问题">修复</button>
-        <span class="toolbar-sep"></span>
-        <button class="btn" id="btn-sample">示例</button>
-        <button class="btn" id="btn-upload">打开文件</button>
-        <button class="btn btn-danger" id="btn-clear">清空</button>
-        <input type="file" id="file-input"
-               accept=".json,.txt,.jsonl,.yaml,.yml,application/json,text/yaml" hidden>
-      </div>
-    </div>
+        <label class="switch" title="按字典序排序对象的键">
+          <input type="checkbox" id="sort-keys" />
+          <span>排序键</span>
+        </label>
+        <button class="icon-btn" id="theme-toggle" title="切换主题">
+          <span data-theme-icon>🌙</span>
+        </button>
+      </nav>
+    </header>
 
-    <div class="editor" id="editor">
-      <!-- 行号槽只渲染视口内的行，靠 transform 跟随 textarea 滚动 -->
-      <div class="gutter" id="gutter" aria-hidden="true">
-        <div class="gutter-rows" id="gutter-rows"></div>
-      </div>
-      <textarea id="input"
-                spellcheck="false"
-                autocomplete="off"
-                autocapitalize="off"
-                wrap="off"
-                placeholder="在此粘贴 JSON 或 YAML，或拖拽 .json / .yaml 文件到这里…"></textarea>
-      <div class="drop-hint" id="drop-hint">松开鼠标以载入文件</div>
-    </div>
-
-    <div class="pane-foot">
-      <span id="input-stats" class="stats"></span>
-    </div>
-  </section>
-
-  <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" tabindex="0"></div>
-
-  <!-- ── 输出面板 ───────────────────────────────────────── -->
-  <section class="pane" id="pane-output">
-    <div class="pane-head">
-      <div class="tabs" role="tablist">
-        <button class="tab is-active" data-view="tree" role="tab">树形视图</button>
-        <button class="tab" data-view="text" role="tab">文本</button>
-      </div>
-      <div class="toolbar">
-        <div class="seg" id="output-format" role="group" aria-label="输出格式">
-          <button class="seg-btn is-active" data-format="json">JSON</button>
-          <button class="seg-btn" data-format="yaml">YAML</button>
+    <main class="workspace" data-view="tree">
+      <!-- ── 输入面板 ───────────────────────────────────────── -->
+      <section class="pane" id="pane-input">
+        <div class="pane-head">
+          <div class="pane-title">
+            <h2>输入</h2>
+            <label class="field" title="留空则按内容自动判断">
+              <select id="input-format">
+                <option value="auto" selected>自动识别</option>
+                <option value="json">JSON</option>
+                <option value="yaml">YAML</option>
+              </select>
+            </label>
+          </div>
+          <div class="toolbar">
+            <button
+              class="btn btn-primary"
+              id="btn-format"
+              title="格式化 (Ctrl+Enter)"
+            >
+              格式化
+            </button>
+            <button class="btn" id="btn-minify" title="压缩为一行">压缩</button>
+            <button class="btn" id="btn-validate" title="仅校验">校验</button>
+            <button
+              class="btn"
+              id="btn-repair"
+              title="尝试修复单引号、尾随逗号、注释等常见问题"
+            >
+              修复
+            </button>
+            <span class="toolbar-sep"></span>
+            <button class="btn" id="btn-sample">示例</button>
+            <button class="btn" id="btn-upload">打开文件</button>
+            <button class="btn btn-danger" id="btn-clear">清空</button>
+            <input
+              type="file"
+              id="file-input"
+              accept=".json,.txt,.jsonl,.yaml,.yml,application/json,text/yaml"
+              hidden
+            />
+          </div>
         </div>
-        <span class="toolbar-sep"></span>
-        <div class="toolbar-group" data-only-view="tree">
-          <button class="btn" id="btn-expand">全部展开</button>
-          <button class="btn" id="btn-collapse">全部折叠</button>
+
+        <div class="editor" id="editor">
+          <!-- 行号槽只渲染视口内的行，靠 transform 跟随 textarea 滚动 -->
+          <div class="gutter" id="gutter" aria-hidden="true">
+            <div class="gutter-rows" id="gutter-rows"></div>
+          </div>
+          <textarea
+            id="input"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
+            wrap="off"
+            placeholder="在此粘贴 JSON 或 YAML，或拖拽 .json / .yaml 文件到这里…"
+          ></textarea>
+          <div class="drop-hint" id="drop-hint">松开鼠标以载入文件</div>
         </div>
-        <span class="toolbar-sep" data-only-view="tree"></span>
-        <button class="btn" id="btn-copy">复制</button>
-        <button class="btn" id="btn-download">下载</button>
-      </div>
-    </div>
 
-    <div class="search-bar" data-only-view="tree">
-      <input type="search" id="tree-search" placeholder="搜索键或值…" autocomplete="off">
-      <span class="search-count" id="search-count"></span>
-      <button class="icon-btn" id="search-prev" title="上一个">↑</button>
-      <button class="icon-btn" id="search-next" title="下一个">↓</button>
-    </div>
+        <div class="pane-foot">
+          <span id="input-stats" class="stats"></span>
+        </div>
+      </section>
 
-    <div class="output" id="output">
-      <div class="view view-tree is-active" id="view-tree"></div>
-      <pre class="view view-text" id="view-text"><code id="output-code"></code></pre>
-      <div class="placeholder" id="placeholder">
-        <p><strong>格式化后的结果会显示在这里。</strong></p>
-        <p>粘贴 JSON 或 YAML 后按 <kbd>Ctrl</kbd>+<kbd>Enter</kbd>，或点击「格式化」。</p>
-        <p>输出格式可在右上角切换，两种格式可以互相转换。</p>
-      </div>
-    </div>
+      <div
+        class="splitter"
+        id="splitter"
+        role="separator"
+        aria-orientation="vertical"
+        tabindex="0"
+      ></div>
 
-    <div class="pane-foot">
-      <span id="output-stats" class="stats"></span>
-    </div>
-  </section>
-</main>
+      <!-- ── 输出面板 ───────────────────────────────────────── -->
+      <section class="pane" id="pane-output">
+        <div class="pane-head">
+          <div class="tabs" role="tablist">
+            <button class="tab is-active" data-view="tree" role="tab">
+              树形视图
+            </button>
+            <button class="tab" data-view="text" role="tab">文本</button>
+          </div>
+          <div class="toolbar">
+            <div
+              class="seg"
+              id="output-format"
+              role="group"
+              aria-label="输出格式"
+            >
+              <button class="seg-btn is-active" data-format="json">JSON</button>
+              <button class="seg-btn" data-format="yaml">YAML</button>
+            </div>
+            <span class="toolbar-sep"></span>
+            <div class="toolbar-group" data-only-view="tree">
+              <button class="btn" id="btn-expand">全部展开</button>
+              <button class="btn" id="btn-collapse">全部折叠</button>
+            </div>
+            <span class="toolbar-sep" data-only-view="tree"></span>
+            <button class="btn" id="btn-copy">复制</button>
+            <button class="btn" id="btn-download">下载</button>
+          </div>
+        </div>
 
-<!-- ── 状态栏 ─────────────────────────────────────────── -->
-<footer class="statusbar" id="statusbar" data-state="idle">
-  <span class="status-badge" id="status-badge">就绪</span>
-  <span class="status-message" id="status-message">等待输入</span>
-  <button class="status-jump" id="status-jump" hidden>跳转到出错位置</button>
-</footer>
+        <div class="search-bar" data-only-view="tree">
+          <input
+            type="search"
+            id="tree-search"
+            placeholder="搜索键或值…"
+            autocomplete="off"
+          />
+          <span class="search-count" id="search-count"></span>
+          <button class="icon-btn" id="search-prev" title="上一个">↑</button>
+          <button class="icon-btn" id="search-next" title="下一个">↓</button>
+        </div>
 
-<div class="toast" id="toast" role="status" aria-live="polite"></div>
+        <div class="output" id="output">
+          <div class="view view-tree is-active" id="view-tree"></div>
+          <pre
+            class="view view-text"
+            id="view-text"
+          ><code id="output-code"></code></pre>
+          <div class="placeholder" id="placeholder">
+            <p><strong>格式化后的结果会显示在这里。</strong></p>
+            <p>
+              粘贴 JSON 或 YAML 后按
+              <kbd>Ctrl</kbd>+<kbd>Enter</kbd>，或点击「格式化」。
+            </p>
+            <p>输出格式可在右上角切换，两种格式可以互相转换。</p>
+          </div>
+        </div>
 
-<script src="parser.js"></script>
-<script src="formatter.js"></script>
-<script src="yaml.js"></script>
-<script src="tree.js"></script>
-<script src="app.js"></script>
-</body>
+        <div class="pane-foot">
+          <span id="output-stats" class="stats"></span>
+        </div>
+      </section>
+    </main>
+
+    <!-- ── 状态栏 ─────────────────────────────────────────── -->
+    <footer class="statusbar" id="statusbar" data-state="idle">
+      <span class="status-badge" id="status-badge">就绪</span>
+      <span class="status-message" id="status-message">等待输入</span>
+      <button class="status-jump" id="status-jump" hidden>
+        跳转到出错位置
+      </button>
+    </footer>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <script type="module" src="/src/app.js"></script>
+  </body>
 </html>

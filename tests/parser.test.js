@@ -1,57 +1,16 @@
 /**
- * parser.js / formatter.js 的测试。
- * 运行：node test.js
- *
- * 两个模块是为浏览器写的（挂在 window 上），这里造一个假的 window 后
- * 用 vm 求值，从而在 Node 里直接复用同一份源码。
+ * parser.js 与 formatter.js 的测试：解析、序列化、错误定位、统计。
  */
-'use strict'
+import { test, eq, ok } from './helpers.js'
+import { parse, JsonError } from '../src/lib/parser.js'
+import { serialize, stats } from '../src/lib/formatter.js'
 
-const fs = require('fs')
-const path = require('path')
-const vm = require('vm')
-
-/* ── 载入被测模块 ─────────────────────────────────── */
-
-const sandbox = { window: {}, Intl, TextEncoder, console }
-sandbox.globalThis = sandbox
-vm.createContext(sandbox)
-
-for (const file of ['parser.js', 'formatter.js']) {
-  const code = fs.readFileSync(path.join(__dirname, file), 'utf8')
-  vm.runInContext(code, sandbox, { filename: file })
-}
-
-const { parse, JsonError } = sandbox.window.JsonParser
-const { serialize, stats } = sandbox.window.JsonFormatter
-
-/* ── 迷你测试框架 ─────────────────────────────────── */
-
-let passed = 0
-const failures = []
-
-function test(name, fn) {
-  try {
-    fn()
-    passed++
-  } catch (err) {
-    failures.push({ name, message: err.message })
-  }
-}
-
-function eq(actual, expected, note) {
-  if (actual !== expected) {
-    throw new Error(
-      `${note ? note + ': ' : ''}\n    实际   ${JSON.stringify(actual)}\n    期望   ${JSON.stringify(expected)}`,
-    )
-  }
-}
-
-const ok = (cond, note) => {
-  if (!cond) throw new Error(note || '断言失败')
-}
-
-/** 断言解析失败，并返回错误对象供进一步检查。 */
+/**
+ * 断言解析失败，返回抛出的 JsonError 以便继续检查行列。
+ *
+ * 注意这个 throws 收的是「JSON 文本」而不是函数 —— 与 helpers.js 里那个
+ * 通用版签名不同，本文件几十处调用都依赖这个形式，所以保留在本地。
+ */
 function throws(text, options) {
   try {
     parse(text, options)
@@ -520,13 +479,3 @@ test('各类型都带上对应的 token 类', () => {
   ok(html.includes('tok-string'), 'tok-string')
   ok(html.includes('tok-punct'), 'tok-punct')
 })
-
-/* ══ 汇总 ═══════════════════════════════════════════ */
-
-console.log(`\n通过 ${passed} 项，失败 ${failures.length} 项`)
-if (failures.length) {
-  console.log('')
-  for (const f of failures) console.log(`✗ ${f.name}\n    ${f.message}\n`)
-  process.exit(1)
-}
-console.log('全部通过 ✓\n')

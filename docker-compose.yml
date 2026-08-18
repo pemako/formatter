@@ -1,0 +1,7 @@
+# 本地起一份，方便验证镜像：docker compose up --build
+services:
+  formatter:
+    build: .
+    ports:
+      - '8080:80'
+    restart: unless-stopped

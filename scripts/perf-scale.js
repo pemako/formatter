@@ -4,41 +4,22 @@
  * 结论打在最后。DOM 那一列用 jsdom 测，比真实浏览器慢不少，
  * 只用来看量级与相对关系，不要当绝对值。
  *
- *   node perf-scale.js              # 默认 2 / 10 / 20 / 30 MB
- *   node perf-scale.js 2 50         # 指定档位
+ *   node scripts/perf-scale.js              # 默认 2 / 10 / 20 / 30 MB
+ *   node scripts/perf-scale.js 2 50         # 指定档位
  *
- * 30 MB 以上建议加大堆：node --max-old-space-size=8192 perf-scale.js 50
+ * 30 MB 以上建议加大堆：
+ *   node --max-old-space-size=8192 scripts/perf-scale.js 50
  */
-'use strict'
-
-const fs = require('fs')
-const vm = require('vm')
-const path = require('path')
+import * as JsonParser from '../src/lib/parser.js'
+import * as JsonFormatter from '../src/lib/formatter.js'
+import * as YamlFormat from '../src/lib/yaml.js'
 
 let JSDOM = null
 try {
-  ;({ JSDOM } = require('jsdom'))
+  ;({ JSDOM } = await import('jsdom'))
 } catch (_) {
   /* 没装就跳过 DOM 那一列 */
 }
-
-/* ── 装载模块 ────────────────────────────────────────── */
-
-function loadModules() {
-  const sandbox = { window: {}, Intl, TextEncoder, console }
-  sandbox.global = sandbox
-  vm.createContext(sandbox)
-  for (const file of ['parser.js', 'formatter.js', 'yaml.js']) {
-    vm.runInContext(
-      fs.readFileSync(path.join(__dirname, file), 'utf8'),
-      sandbox,
-      { filename: file },
-    )
-  }
-  return sandbox.window
-}
-
-const { JsonParser, JsonFormatter, YamlFormat } = loadModules()
 
 /* ── 造数据 ──────────────────────────────────────────── */
 

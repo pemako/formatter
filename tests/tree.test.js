@@ -1,86 +1,21 @@
 /**
- * tree.js 的 DOM 层测试（jsdom）。
- * 运行：node test-tree.js
- *
- * 覆盖懒渲染、展开/折叠、搜索命中与高亮 —— 这些逻辑在浏览器里
- * 手工点很难回归，放在这里跑一次就能全查。
+ * tree.js 的测试：渲染、懒加载、展开折叠、搜索。
+ * 跑在 jsdom 环境下（见 vite.config.js 的 test.environment）。
  */
-'use strict'
+import { beforeAll } from 'vitest'
+import { test, eq, ok } from './helpers.js'
+import { parse } from '../src/lib/parser.js'
+import { TreeView, pathToString } from '../src/lib/tree.js'
 
-const fs = require('fs')
-const path = require('path')
-const vm = require('vm')
-
-let JSDOM
-try {
-  ;({ JSDOM } = require('jsdom'))
-} catch (_) {
-  console.error('本文件需要 jsdom。先安装：\n\n  npm install --no-save jsdom\n')
-  process.exit(2)
-}
-
-/* ── 搭环境 ───────────────────────────────────────── */
-
-const dom = new JSDOM('<!DOCTYPE html><div id="tree"></div>', {
-  pretendToBeVisual: true,
+// jsdom 没实现 scrollIntoView，补个空桩；滚动行为不在本文件的测试范围
+beforeAll(() => {
+  window.Element.prototype.scrollIntoView = function () {}
 })
-const { window } = dom
-
-// jsdom 不实现 scrollIntoView，补个空桩；滚动行为不在本文件的测试范围内
-window.Element.prototype.scrollIntoView = function () {}
-
-const sandbox = {
-  window,
-  document: window.document,
-  Node: window.Node,
-  Intl,
-  TextEncoder,
-  console,
-  JSON,
-}
-sandbox.globalThis = sandbox
-vm.createContext(sandbox)
-
-for (const file of ['parser.js', 'formatter.js', 'tree.js']) {
-  vm.runInContext(
-    fs.readFileSync(path.join(__dirname, file), 'utf8'),
-    sandbox,
-    { filename: file },
-  )
-}
-
-const { parse } = sandbox.window.JsonParser
-const { TreeView, pathToString } = sandbox.window.JsonTree
-
-/* ── 迷你框架 ─────────────────────────────────────── */
-
-let passed = 0
-const failures = []
-
-function test(name, fn) {
-  try {
-    fn()
-    passed++
-  } catch (err) {
-    failures.push({ name, message: err.message })
-  }
-}
-
-function eq(actual, expected, note) {
-  if (actual !== expected) {
-    throw new Error(
-      `${note ? note + ': ' : ''}实际 ${JSON.stringify(actual)}，期望 ${JSON.stringify(expected)}`,
-    )
-  }
-}
-const ok = (cond, note) => {
-  if (!cond) throw new Error(note || '断言失败')
-}
 
 /** 新建一个挂在干净容器上的 TreeView，并渲染给定 JSON。 */
 function mount(json) {
-  const container = window.document.createElement('div')
-  window.document.body.appendChild(container)
+  const container = document.createElement('div')
+  document.body.appendChild(container)
   const view = new TreeView(container, {})
   view.render(parse(json).value)
   return { view, container }
@@ -612,13 +547,3 @@ test('重复键各自独立成行', () => {
   )
   eq(JSON.stringify(values), JSON.stringify(['1', '2']))
 })
-
-/* ══ 汇总 ═══════════════════════════════════════════ */
-
-console.log(`\n通过 ${passed} 项，失败 ${failures.length} 项`)
-if (failures.length) {
-  console.log('')
-  for (const f of failures) console.log(`✗ ${f.name}\n    ${f.message}\n`)
-  process.exit(1)
-}
-console.log('全部通过 ✓\n')

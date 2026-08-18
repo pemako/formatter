@@ -5,38 +5,35 @@
  * 容器，是平方级；collapseAll 只给几万个节点加 class，DOM 全留着。
  * 这个脚本用来确认它们现在是有界的。
  *
- *   node tree-perf.js test-2mb.json test-10mb.json
+ *   node scripts/tree-perf.js test-2mb.json test-10mb.json
  *
  * 测试数据放在 ~/Desktop/formatter-test-data/，需要 jsdom。
  */
-const { JSDOM } = require('jsdom')
-const fs = require('fs')
-const os = require('os')
+import { JSDOM } from 'jsdom'
+import fs from 'node:fs'
+import os from 'node:os'
+import { parse } from '../src/lib/parser.js'
+import { stats } from '../src/lib/formatter.js'
+import { TreeView } from '../src/lib/tree.js'
 
-const dom = new JSDOM('<div id="t"></div>', {
-  url: 'http://localhost/',
-  runScripts: 'dangerously',
-})
+// tree.js 直接用全局的 document，所以把 jsdom 的挂上去
+const dom = new JSDOM('<div id="t"></div>', { url: 'http://localhost/' })
 const w = dom.window
 w.Element.prototype.scrollIntoView = function () {}
-
-for (const f of ['parser.js', 'formatter.js', 'tree.js']) {
-  const s = w.document.createElement('script')
-  s.textContent = fs.readFileSync(f, 'utf8')
-  w.document.body.appendChild(s)
-}
+globalThis.document = w.document
+globalThis.window = w
 
 const files = process.argv.slice(2)
 const dir = os.homedir() + '/Desktop/formatter-test-data/'
 
 for (const name of files) {
   const json = fs.readFileSync(dir + name, 'utf8')
-  const node = w.JsonParser.parse(json).value
-  const st = w.JsonFormatter.stats(node)
+  const node = parse(json).value
+  const st = stats(node)
 
   const box = w.document.getElementById('t')
   box.innerHTML = ''
-  const v = new w.JsonTree.TreeView(box, {})
+  const v = new TreeView(box, {})
 
   const count = () => box.querySelectorAll('.node').length
   const time = (fn) => {

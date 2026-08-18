@@ -1,85 +1,45 @@
 /**
  * 应用层集成测试：JSON/YAML 双格式的 UI 行为。
- * 需要 jsdom：npm install --no-save jsdom
+ * 跑在 jsdom 环境下（见 vite.config.js 的 test.environment）。
+ *
+ * 这里要的是「整页装载后点按钮」的效果，所以直接把 index.html 的 body
+ * 灌进 document，再 import 一次 app.js 让它把事件绑上去。
  */
-'use strict'
+import { beforeAll } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
+import { test, eq, ok } from './helpers.js'
+import * as JsonParser from '../src/lib/parser.js'
+import * as JsonFormatter from '../src/lib/formatter.js'
+import * as YamlFormat from '../src/lib/yaml.js'
 
-let JSDOM
-try {
-  ;({ JSDOM } = require('jsdom'))
-} catch (_) {
-  console.error('本文件需要 jsdom。先安装：\n\n  npm install --no-save jsdom\n')
-  process.exit(2)
-}
+const ROOT = path.resolve(__dirname, '..')
 
-const fs = require('fs')
-const path = require('path')
-const assert = require('assert')
+beforeAll(async () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')
+  const bodyMatch = /<body>([\s\S]*)<\/body>/.exec(html)
+  document.body.innerHTML = bodyMatch[1].replace(
+    /<script[\s\S]*?<\/script>/g,
+    '',
+  )
 
-/* ── 起一个完整页面 ───────────────────────────────────── */
+  // jsdom 缺的几个浏览器 API。matchMedia 必须无条件覆盖：
+  // 它存在但调用会抛，而 app.js 在 loadPrefs 里就会用到。
+  window.Element.prototype.scrollIntoView = function () {}
+  window.HTMLElement.prototype.setPointerCapture = function () {}
+  window.HTMLElement.prototype.releasePointerCapture = function () {}
+  window.matchMedia = () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  })
+  window.URL.createObjectURL = () => 'blob:stub'
+  window.URL.revokeObjectURL = () => {}
 
-const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8')
-
-// 不给 resources 选项：index.html 里的 <script src> 相对路径 jsdom 不会去取，
-// 下面手动按同样顺序注入。给了 resources 反而会让脚本执行被挂起。
-const dom = new JSDOM(html, {
-  runScripts: 'dangerously',
-  url: 'http://localhost/',
+  await import('../src/app.js')
 })
 
-const { window } = dom
-
-// jsdom 缺的几个浏览器 API，补空桩；都不在本文件的断言范围内。
-// matchMedia 必须无条件覆盖：jsdom 提供了这个属性但调用会抛，
-// 而 app.js 在 loadPrefs 里就会用到它。
-window.Element.prototype.scrollIntoView = function () {}
-window.HTMLElement.prototype.setPointerCapture = function () {}
-window.HTMLElement.prototype.releasePointerCapture = function () {}
-window.matchMedia = () => ({
-  matches: false,
-  addEventListener() {},
-  removeEventListener() {},
-})
-window.URL.createObjectURL = () => 'blob:stub'
-window.URL.revokeObjectURL = () => {}
-
-// 按 index.html 里的顺序注入脚本
-for (const file of [
-  'parser.js',
-  'formatter.js',
-  'yaml.js',
-  'tree.js',
-  'app.js',
-]) {
-  const code = fs.readFileSync(path.join(__dirname, file), 'utf8')
-  const script = window.document.createElement('script')
-  script.textContent = code
-  window.document.body.appendChild(script)
-}
-
-const $ = (id) => window.document.getElementById(id)
-
-/* ── 迷你断言框架 ─────────────────────────────────────── */
-
-let pass = 0
-const failures = []
-const queue = []
-
-/** 测试可以返回 Promise；按登记顺序依次执行。 */
-function test(name, fn) {
-  queue.push({ name, fn })
-}
-
-async function runAll() {
-  for (const { name, fn } of queue) {
-    try {
-      await fn()
-      pass++
-    } catch (err) {
-      failures.push({ name, err })
-    }
-  }
-}
+const $ = (id) => document.getElementById(id)
 
 /** 轮询等待条件成立，用于等防抖之类的异步行为。 */
 function waitFor(cond, timeout) {
@@ -94,42 +54,24 @@ function waitFor(cond, timeout) {
   })
 }
 
-function eq(actual, expected, hint) {
-  if (typeof actual === 'object' || typeof expected === 'object') {
-    assert.deepStrictEqual(actual, expected, hint)
-  } else if (actual !== expected) {
-    throw new Error(
-      `${hint ? hint + '\n' : ''}期望: ${JSON.stringify(expected)}\n实际: ${JSON.stringify(actual)}`,
-    )
-  }
-}
-
-function ok(cond, hint) {
-  if (!cond) throw new Error(hint || '期望为真')
-}
-
 /**
  * 等忙碌状态退掉。
  * 内容超过 1 MB 时，格式化/切格式会先让出一帧显示忙碌指示再干活，
  * 所以大文件的用例必须等它落定，否则读到的是中间态。
  */
 function settle() {
-  return waitFor(
-    () => !window.document.body.classList.contains('is-busy'),
-    10000,
-  )
+  return waitFor(() => !document.body.classList.contains('is-busy'), 10000)
 }
 
 /* ── 操作辅助 ─────────────────────────────────────────── */
 
-const click = (id) =>
-  $(id).dispatchEvent(new window.Event('click', { bubbles: true }))
+const click = (id) => $(id).dispatchEvent(new Event('click', { bubbles: true }))
 
 function clickSeg(format) {
-  const btn = window.document.querySelector(
+  const btn = document.querySelector(
     `#output-format .seg-btn[data-format="${format}"]`,
   )
-  btn.dispatchEvent(new window.Event('click', { bubbles: true }))
+  btn.dispatchEvent(new Event('click', { bubbles: true }))
 }
 
 function setInput(text) {
@@ -138,7 +80,7 @@ function setInput(text) {
 
 function setSelect(id, value) {
   $(id).value = value
-  $(id).dispatchEvent(new window.Event('change', { bubbles: true }))
+  $(id).dispatchEvent(new Event('change', { bubbles: true }))
 }
 
 /** 输入 text，选好格式，点格式化，返回文本视图里的纯文本输出。 */
@@ -155,8 +97,8 @@ function run(text, opts) {
 }
 
 function clickTab(view) {
-  const tab = window.document.querySelector(`.tab[data-view="${view}"]`)
-  tab.dispatchEvent(new window.Event('click', { bubbles: true }))
+  const tab = document.querySelector(`.tab[data-view="${view}"]`)
+  tab.dispatchEvent(new Event('click', { bubbles: true }))
 }
 
 const status = () => ({
@@ -167,11 +109,13 @@ const status = () => ({
 
 /* ══ 1. 页面装载 ══════════════════════════════════════ */
 
-test('四个模块都挂上了 window', () => {
-  ok(window.JsonParser, 'JsonParser 缺失')
-  ok(window.JsonFormatter, 'JsonFormatter 缺失')
-  ok(window.YamlFormat, 'YamlFormat 缺失')
-  ok(window.JsonTree, 'JsonTree 缺失')
+// 转 ESM 后模块不再挂到 window 上（那是过去 IIFE 的做法），
+// 所以这里改成确认「模块能正常导入」+「app.js 已经把界面接好」。
+test('四个模块都能导入，且不污染全局', () => {
+  ok(typeof JsonParser.parse === 'function', 'parser 导出异常')
+  ok(typeof JsonFormatter.serialize === 'function', 'formatter 导出异常')
+  ok(typeof YamlFormat.parse === 'function', 'yaml 导出异常')
+  ok(!window.JsonParser, 'ESM 之后不该再往 window 上挂东西')
 })
 
 test('新增的控件都在 DOM 里', () => {
@@ -339,8 +283,8 @@ test('YAML 压缩用流式写法', () => {
 
 test('YAML 压缩的结果能被读回来', () => {
   const compact = $('output-code').textContent
-  const back = window.YamlFormat.parse(compact).value
-  eq(window.JsonFormatter.serialize(back, { indent: '' }), '{"a":1,"b":[1,2]}')
+  const back = YamlFormat.parse(compact).value
+  eq(JsonFormatter.serialize(back, { indent: '' }), '{"a":1,"b":[1,2]}')
 })
 
 /* ══ 7. 缩进与排序 ════════════════════════════════════ */
@@ -437,6 +381,21 @@ test('统计信息对 YAML 输入也正确', () => {
 
 /* ══ 10. 示例与清空 ══════════════════════════════════ */
 
+test('示例本身就是规范缩进的 JSON', () => {
+  // 迁移到 ESM 时反缩进脚本削掉过 SAMPLE 里的两格，界面上看着就是没缩进。
+  // 这条用例盯住「示例文本原样可解析且已经是格式化过的样子」。
+  click('btn-sample')
+  const text = $('input').value
+  ok(
+    text.split('\n')[1].startsWith('  "name"'),
+    `示例第二行应有两格缩进，实际：${JSON.stringify(text.split('\n')[1])}`,
+  )
+  // 示例刻意把小对象写在一行（更好读），所以它不是序列化器的不动点。
+  // 这里只断言两件事：能解析，且缩进层级是对的。
+  ok(JsonParser.parse(text).value, '示例应当能被解析')
+  ok(text.includes('\n    "indent": 2'), '嵌套一层的键应有四格缩进')
+})
+
 test('示例能载入并格式化', () => {
   setSelect('input-format', 'auto')
   clickSeg('json')
@@ -450,11 +409,11 @@ test('示例转成 YAML 后能读回来，语义不变', () => {
   clickTab('text')
   const yamlText = $('output-code').textContent
 
-  const viaYaml = window.YamlFormat.parse(yamlText).value
-  const direct = window.JsonParser.parse($('input').value).value
+  const viaYaml = YamlFormat.parse(yamlText).value
+  const direct = JsonParser.parse($('input').value).value
   eq(
-    window.JsonFormatter.serialize(viaYaml, { indent: '' }),
-    window.JsonFormatter.serialize(direct, { indent: '' }),
+    JsonFormatter.serialize(viaYaml, { indent: '' }),
+    JsonFormatter.serialize(direct, { indent: '' }),
   )
 })
 
@@ -543,29 +502,4 @@ test('空对象与空数组', () => {
     run('{"a":{},"b":[]}', { inFormat: 'json', outFormat: 'yaml' }),
     'a: {}\nb: []',
   )
-})
-
-/* ── 汇总 ─────────────────────────────────────────────── */
-
-runAll().then(() => {
-  const total = pass + failures.length
-
-  if (failures.length) {
-    console.log('')
-    for (const { name, err } of failures) {
-      console.log(`✗ ${name}`)
-      console.log(
-        String(err.message)
-          .split('\n')
-          .map((l) => '    ' + l)
-          .join('\n'),
-      )
-      console.log('')
-    }
-  }
-
-  console.log(
-    `${pass}/${total} 通过${failures.length ? `，${failures.length} 失败` : ''}`,
-  )
-  process.exit(failures.length ? 1 : 0)
 })
