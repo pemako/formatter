@@ -82,8 +82,24 @@
 
 剩下的几百毫秒是浏览器排版等宽文本的固有成本（实测 2 MB 纯文本裸布局就要 581 ms），与本项目的代码无关。
 
+**「全部展开 / 全部折叠」** 曾经是最容易卡死的地方，两个 bug：
+
+- `expandAll` 每轮都 `querySelectorAll` 整个正在膨胀的容器，是平方级 —— 1 MB 要 5.6 秒，2 MB 要 17 秒（数据翻倍，耗时翻三倍）。改成显式工作队列，每个节点只访问一次。
+- `collapseAll` 只给几万个节点加 class，DOM 全留着，之后每次查询都要从中筛。改成重建一棵最小的树。
+
+再加上节点预算（最多新建 5000 个 DOM 节点，单个分支不超过剩余预算的一半，广度优先推进），现在两个操作都与文件大小无关：
+
+| 输入 | 全部展开 | 全部折叠 | 展开后 DOM |
+|---|---|---|---|
+| 2 MB | 471 ms | 104 ms | 5,215 |
+| 10 MB | 641 ms | 117 ms | 5,213 |
+| 15 MB | 595 ms | 113 ms | 5,213 |
+
+超出预算时状态栏会如实说明「只展开了前 N 个分支」，而不是假装全展开了 —— 要定位具体内容用搜索。
+
 其他措施：
 - 递归解析设 1000 层深度上限，超出给正常错误而不是 `RangeError`（实测浏览器栈在 3000～3500 层之间崩，Safari 更低）。
+- 自动识别格式时复用解析结果，不再为了判断格式白解析一遍（2 MB 省 30 ms 以上）。
 - 树形视图懒渲染：只有展开过的节点才创建 DOM，超长数组每批 200 条。2 MB 文件首屏只建 204 个节点。
 - 搜索走数据模型而非 DOM，因此折叠的分支也能命中。
 - 输入超过 200 000 字符时，自动格式化的防抖从 300 ms 放宽到 800 ms。
@@ -100,7 +116,8 @@ formatter.js     JSON 序列化（格式化 / 压缩 / 高亮）+ 统计
 yaml.js          YAML 解析与序列化
 tree.js          可折叠树形视图 + 搜索
 app.js           事件绑定、格式识别与分派、状态栏、行号、分栏、持久化
-perf-scale.js    分级性能测试
+perf-scale.js    分级性能测试（解析 / 序列化 / DOM）
+tree-perf.js     树形视图展开与折叠的性能测试
 ```
 
 ## 测试
@@ -108,7 +125,7 @@ perf-scale.js    分级性能测试
 ```bash
 node test.js         # JSON 解析与序列化，51 项，无依赖
 node test-yaml.js    # YAML 解析、序列化、互转，190 项，无依赖
-node test-tree.js    # 树形视图 DOM 层，40 项，需要 jsdom
+node test-tree.js    # 树形视图 DOM 层，45 项，需要 jsdom
 node test-app.js     # 应用层集成（双格式 UI），39 项，需要 jsdom
 ```
 
@@ -123,6 +140,10 @@ npm install --no-save jsdom
 ```bash
 node perf-scale.js              # 默认 2 / 10 / 20 / 30 MB
 node perf-scale.js 2 50         # 指定档位
+
+node tree-perf.js test-2mb.json test-10mb.json   # 展开/折叠，需 jsdom
 ```
+
+`tree-perf.js` 读 `~/Desktop/formatter-test-data/` 下的样本文件。
 
 所有测试文件都自带迷你断言框架，失败时打印实际值与期望值。

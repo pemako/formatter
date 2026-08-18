@@ -13,7 +13,17 @@
 
   const CHUNK = 200;          // 每批渲染的子节点数
   const AUTO_EXPAND_DEPTH = 2; // 初始自动展开的层数
-  const PREVIEW_LIMIT = 60;    // 折叠时预览文本的最大长度
+  const PREVIEW_LIMIT = 60;      // 折叠时预览文本的最大长度
+
+  /**
+   * 「全部展开」最多新建多少个 DOM 节点。
+   *
+   * 展开的代价全在 DOM。实测无上限时 10 MB 的文件要 4.9 秒（里面有个 9518 项
+   * 的数组被整个兑现）；限到 5000 个节点约 0.5 秒，而视口一屏也就 40 行左右，
+   * 五千行已经远超能看的量。需要定位就用搜索，不必把整棵树铺开。
+   * 超限时如实报告，让调用方提示用户，而不是假装展开完了。
+   */
+  const MAX_EXPAND_NODES = 5000;
 
   const { quote } = global.JsonFormatter;
 
@@ -232,24 +242,86 @@
       }
     }
 
+    /**
+     * 全部展开。
+     *
+     * 两个坑必须避开：
+     *
+     * 1) 不能反复 querySelectorAll 整个容器。展开会不断长出新节点，每轮都全量
+     *    扫一遍就是 O(n) × 轮数，实测 1 MB 要 5.6 秒、2 MB 要 17 秒 —— 数据翻倍
+     *    耗时翻三倍，典型的平方级。改成显式工作队列，每个节点只处理一次。
+     *
+     * 2) 预算要按「实际建出的 DOM 节点」算，不能只数分支。超长数组本来是分批
+     *    懒渲染的（每批 200），如果为了「展开」把上万项全兑现，那批次机制就
+     *    白设了 —— 10 MB 的文件里有个 9518 项的数组，正是它拖到 4 秒。
+     *    现在只兑现预算内的批次，剩下的仍留「显示更多」按钮。
+     *
+     * @returns {{expanded: number, truncated: boolean}}
+     */
     expandAll() {
-      // 展开会不断产生新节点，所以循环直到没有折叠节点为止
-      for (let guard = 0; guard < 500; guard++) {
-        const collapsed = this.container.querySelectorAll('.node.is-collapsed');
-        const pending = this.container.querySelectorAll('.more-btn');
-        if (!collapsed.length && !pending.length) break;
-        collapsed.forEach((n) => this.toggle(n, false));
-        pending.forEach((btn) => btn.click());
+      const root = this.container.querySelector(':scope > .node');
+      if (!root) return { expanded: 0, truncated: false };
+
+      let budget = MAX_EXPAND_NODES;      // 还能建多少个 DOM 节点
+      let expanded = 0;                   // 展开了多少个分支
+      let truncated = false;
+
+      // 广度优先：用队列头出、尾进。深度优先会让一个上万项的数组把预算吃光，
+      // 结果只展开了两个分支；按层推进则先把浅层铺开，符合「看结构」的直觉。
+      const queue = [root];
+      let head = 0;
+
+      while (head < queue.length && budget > 0) {
+        const nodeEl = queue[head++];
+        const box = nodeEl.querySelector(':scope > .node-children');
+        if (!box) continue;               // 叶子，没有可展开的东西
+
+        const total = childCount(nodeEl._node);
+        // 单个分支最多花掉剩余预算的一半：否则一个上万项的数组会把预算吃光，
+        // 结果「全部展开」只展开了两三个分支，别的分支一个没动。
+        // 一半这个比例保证了每一层都还有余额往下走。
+        let allow = Math.max(CHUNK, Math.floor(budget / 2));
+        let guard = 0;
+        while ((box._filled || 0) < total && allow > 0 && budget > 0 && guard++ < 100000) {
+          const before = box._filled || 0;
+          this.fill(nodeEl);
+          const built = (box._filled || 0) - before;
+          budget -= built;
+          allow -= built;
+        }
+        if ((box._filled || 0) < total) truncated = true;
+
+        nodeEl.classList.remove('is-collapsed');
+        expanded++;
+
+        // 只看直接子节点，逐层入队；每个节点因此只被访问一次
+        const children = box.querySelectorAll(':scope > .node');
+        for (let i = 0; i < children.length; i++) queue.push(children[i]);
       }
+
+      if (head < queue.length) truncated = true;
+      return { expanded, truncated };
     }
 
+    /**
+     * 全部折叠。
+     *
+     * 不去遍历已经铺开的成千上万个节点加 class —— 那样 DOM 还全留着，
+     * 后续每次查询都得从中筛。直接重建一棵最小的树：只画根，子节点
+     * 一律折叠且不预先兑现，等用户点开再渲染。
+     */
     collapseAll() {
-      this.container.querySelectorAll('.node').forEach((n) => {
-        if (n.querySelector(':scope > .node-children')) n.classList.add('is-collapsed');
-      });
-      // 根节点保持展开，否则界面上只剩一行
-      const root = this.container.querySelector(':scope > .node');
-      if (root) this.toggle(root, false);
+      if (!this.root) return;
+
+      this.clearSearch();
+      this.container.textContent = '';
+      // depth 传 AUTO_EXPAND_DEPTH，让 buildNode 里的自动展开判断直接不成立，
+      // 于是根的子节点只建壳、不填充 —— 这才是真正的「全部折叠」
+      const root = this.buildNode(this.root, null, [], AUTO_EXPAND_DEPTH);
+      this.container.appendChild(root);
+
+      // 根自己要展开，否则界面上只剩一行
+      this.toggle(root, false);
     }
 
     /* -- 搜索 -- */

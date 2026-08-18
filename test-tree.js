@@ -210,6 +210,79 @@ test('expandAll 会消化所有待加载批次', () => {
   ok(container.querySelector('[data-path="$.items[449].i"]'), '最后一项应已渲染');
 });
 
+test('expandAll 返回展开数量与是否截断', () => {
+  const { view } = mount('{"a":{"b":1},"c":{"d":2}}');
+  const r = view.expandAll();
+  eq(r.truncated, false, '小结构不该截断');
+  ok(r.expanded >= 3, `应展开根与两个分支，实际 ${r.expanded}`);
+});
+
+test('expandAll 有节点上限，不会无限铺 DOM', () => {
+  // 造一个分支数远超上限的结构：6000 个对象，每个都是可展开分支
+  const wide = JSON.stringify(
+    Object.fromEntries(Array.from({ length: 6000 }, (_, i) => [`k${i}`, { v: i }]))
+  );
+  const { view, container } = mount(wide);
+  const r = view.expandAll();
+
+  eq(r.truncated, true, '超过上限应报告截断');
+  ok(r.expanded <= 5001, `展开数应受限，实际 ${r.expanded}`);
+  // 关键：DOM 数量有界，不是把 6000 个分支全铺开
+  ok(container.querySelectorAll('.node').length < 20000,
+     `DOM 应有界，实际 ${container.querySelectorAll('.node').length}`);
+});
+
+test('expandAll 是线性的，不随规模平方增长', () => {
+  // 曾经的 bug：每轮都 querySelectorAll 整个容器，数据翻倍耗时翻三倍。
+  // 这里只验证「翻倍后不到三倍」，给足余量避免机器负载造成偶发失败。
+  const build = (n) => JSON.stringify(
+    Array.from({ length: n }, (_, i) => ({ id: i, nest: { a: i, b: { c: i } } }))
+  );
+
+  const run = (n) => {
+    const { view } = mount(build(n));
+    const t = Date.now();
+    view.expandAll();
+    return Date.now() - t;
+  };
+
+  const small = Math.max(run(300), 1);
+  const large = Math.max(run(600), 1);
+  ok(large < small * 3,
+     `翻倍后耗时不该接近三倍：${small}ms → ${large}ms`);
+});
+
+test('collapseAll 会释放已展开的 DOM，而不只是加 class', () => {
+  // 曾经的 bug：折叠只给几万个节点加 class，DOM 仍然全在，
+  // 之后每次查询都要遍历它们
+  const big = JSON.stringify(
+    Array.from({ length: 400 }, (_, i) => ({ id: i, nest: { a: i } }))
+  );
+  const { view, container } = mount(big);
+
+  view.expandAll();
+  const expanded = container.querySelectorAll('.node').length;
+  ok(expanded > 800, `展开后应有大量节点，实际 ${expanded}`);
+
+  view.collapseAll();
+  const collapsed = container.querySelectorAll('.node').length;
+  ok(collapsed < expanded / 2,
+     `折叠后 DOM 应大幅减少：${expanded} → ${collapsed}`);
+  eq(container.firstElementChild.classList.contains('is-collapsed'), false, '根应保持展开');
+});
+
+test('collapseAll 之后仍可正常展开与搜索', () => {
+  const { view, container } = mount('{"a":{"b":{"c":"needle"}}}');
+  view.expandAll();
+  view.collapseAll();
+
+  // 折叠是靠重建树实现的，要确认重建后功能完好
+  eq(view.search('needle'), 1, '重建后搜索应仍能命中');
+  const r = view.expandAll();
+  ok(r.expanded > 0, '重建后应还能展开');
+  ok(container.querySelector('[data-path="$.a.b.c"]'), '深层节点应可再次渲染');
+});
+
 /* ══ 折叠预览 ═══════════════════════════════════════ */
 
 test('折叠时显示内容预览', () => {

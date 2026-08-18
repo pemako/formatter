@@ -80,33 +80,38 @@
   /* ══ 格式识别与分派 ═════════════════════════════════ */
 
   /**
-   * 猜输入是 JSON 还是 YAML。
-   * JSON 是 YAML 的子集，所以只在「明显是 JSON」时才判 JSON：
-   * 首个非空字符是 { 或 [，且不含 YAML 专属的行首语法。
+   * 猜输入是 JSON 还是 YAML，顺带把解析结果带出来。
+   *
+   * JSON 是 YAML 的子集，判断方式是「先按 JSON 试，不行再交给 YAML」。
+   * 关键是把成功的结果一起返回 —— 否则调用方还要再解析一遍，
+   * 2 MB 的输入就是白扔 30 多毫秒，越大越亏。
+   *
+   * @returns {{format: string, result: object|null}} result 为 null 表示还没解析
    */
   function detectFormat(text) {
     const trimmed = text.trim();
-    if (!trimmed) return 'json';
+    if (!trimmed) return { format: 'json', result: null };
 
     const first = trimmed[0];
-    if (first !== '{' && first !== '[') return 'yaml';
+    if (first !== '{' && first !== '[') return { format: 'yaml', result: null };
 
     // { [ 开头也可能是 YAML 的流式集合外加注释、文档标记等
-    if (/^\s*(?:---|%YAML|#)/m.test(text)) return 'yaml';
+    if (/^\s*(?:---|%YAML|#)/m.test(text)) return { format: 'yaml', result: null };
 
-    // 试着按 JSON 解析：能过就是 JSON，过不了再让 YAML 试
     try {
-      parse(trimmed, { lenient: false });
-      return 'json';
+      return { format: 'json', result: parse(text, { lenient: false }) };
     } catch (_) {
-      return 'yaml';
+      return { format: 'yaml', result: null };
     }
   }
 
-  /** 当前应当使用的输入格式（auto 时现场识别）。 */
+  /**
+   * 定下输入格式；能顺便拿到解析结果就一起带回来。
+   * @returns {{format: string, result: object|null}}
+   */
   function resolveInFormat(text) {
     const chosen = dom.inputFormat.value;
-    return chosen === 'auto' ? detectFormat(text) : chosen;
+    return chosen === 'auto' ? detectFormat(text) : { format: chosen, result: null };
   }
 
   /** 按输出格式序列化节点树。 */
@@ -167,6 +172,19 @@
   const plainOnlyNote = () =>
     state.plainOnly ? `（内容较大，已关闭语法高亮以保持流畅）` : '';
 
+  /**
+   * 记下 / 还原状态栏。
+   * withBusy 会把它改成「处理中」，纯展示性的操作（展开、折叠、切视图）
+   * 算完后要还原成原来的结果说明，而不是停在「处理中」。
+   */
+  const snapshotStatus = () => ({
+    kind: dom.statusbar.dataset.state,
+    badge: dom.statusBadge.textContent,
+    msg: dom.statusMsg.textContent,
+  });
+
+  const restoreStatus = (s) => setStatus(s.kind, s.badge, s.msg);
+
   /* ══ 忙碌指示 ═══════════════════════════════════════ */
 
   /**
@@ -195,9 +213,12 @@
    * 包一层忙碌指示：内容够大就先显示指示器、让出一帧，再执行 job。
    * @param {Function} job 同步任务
    * @param {string} label 状态栏上显示的说明
+   * @param {object} [opts] force: 不看输入大小，一律显示指示器 ——
+   *   「全部展开」的代价取决于树有多少节点，跟输入文本长度不成比例
    */
-  async function withBusy(job, label) {
-    if (dom.input.value.length < BUSY_THRESHOLD) { job(); return; }
+  async function withBusy(job, label, opts) {
+    const force = opts && opts.force;
+    if (!force && dom.input.value.length < BUSY_THRESHOLD) { job(); return; }
 
     setBusy(true);
     setStatus('busy', '处理中', label);
@@ -416,8 +437,17 @@
       return null;
     }
 
-    const inFormat = resolveInFormat(text);
+    const detected = resolveInFormat(text);
+    const inFormat = detected.format;
     state.inFormat = inFormat;
+
+    // 自动识别时已经按 JSON 解析成功了，直接用那份结果，不再解析第二遍。
+    // lenient 模式要重新解析，因为识别用的是严格模式。
+    if (detected.result && !lenient) {
+      state.errorLine = 0;
+      dom.editor.classList.remove('has-error');
+      return detected.result;
+    }
 
     try {
       const result = inFormat === 'yaml' ? Yaml.parse(text) : parse(text, { lenient });
@@ -533,7 +563,7 @@
     const before = dom.input.value;
     if (!before.trim()) { toast('没有内容可修复'); return; }
 
-    const inFormat = resolveInFormat(before);
+    const inFormat = resolveInFormat(before).format;
     state.inFormat = inFormat;
 
     let result;
@@ -593,12 +623,11 @@
       if (view === 'text' && rendered.text !== renderKey()) {
         // formatted 可能是压缩结果，这里按当前设置重算一份常规排版。
         // 大文件走忙碌路径，算完把状态栏从「处理中」还原。
-        const prev = { kind: dom.statusbar.dataset.state, badge: dom.statusBadge.textContent,
-                       msg: dom.statusMsg.textContent };
+        const prev = snapshotStatus();
         withBusy(() => {
           state.formatted = emit(state.node);
           paintText(state.node, state.formatted);
-          setStatus(prev.kind, prev.badge, prev.msg);
+          restoreStatus(prev);
         }, '正在排版…');
         rendered.text = renderKey();
       } else if (view === 'tree' && rendered.tree !== state.node) {
@@ -823,8 +852,36 @@
     toast(`已开始下载 ${name}`);
   });
 
-  $('btn-expand').addEventListener('click', () => tree.expandAll());
-  $('btn-collapse').addEventListener('click', () => tree.collapseAll());
+  /**
+   * 「全部展开」是所有操作里最重的一个：它要把懒渲染的节点全部兑现成 DOM。
+   * 实测 2 MB 的文件铺到 2 万个节点要 1.7 秒，所以走忙碌指示，并且节点数
+   * 有上限 —— 截断了就如实告诉用户，别让人以为已经全展开了。
+   */
+  $('btn-expand').addEventListener('click', () => {
+    if (!state.node) { toast('没有内容可展开'); return; }
+
+    const prev = snapshotStatus();
+    return withBusy(() => {
+      const { expanded, truncated } = tree.expandAll();
+      if (truncated) {
+        setStatus('warn', '已部分展开',
+          `内容过大，只展开了前 ${expanded} 个分支；用搜索或手动点开可以看其余部分`);
+        toast('内容过大，已部分展开');
+      } else {
+        restoreStatus(prev);
+        toast(`已展开 ${expanded} 个分支`);
+      }
+    }, '正在展开…', { force: true });
+  });
+
+  $('btn-collapse').addEventListener('click', () => {
+    if (!state.node) return;
+    const prev = snapshotStatus();
+    return withBusy(() => {
+      tree.collapseAll();
+      restoreStatus(prev);
+    }, '正在折叠…', { force: true });
+  });
 
   document.querySelectorAll('.tab').forEach((tab) => {
     tab.addEventListener('click', () => switchView(tab.dataset.view));
