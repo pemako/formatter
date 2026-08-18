@@ -200,6 +200,23 @@ Pages 相反：Pages 要求你手动加 CNAME，Workers 要求你别加。
 > 都在 Workers 上。对纯静态站点两者性能没有区别，迁过来只是为了以后
 > 想加服务端能力（分享链接、API）时不用再搬一次。
 
+### 看流量
+
+```bash
+npm run traffic          # f.mk4.top 近 24 小时
+node scripts/traffic.js 7 # 整个域近 7 天（按天）
+```
+
+数据来自 Cloudflare 的边缘统计，在代理层就算好了，**不需要往页面注入任何
+脚本** —— 所以「贴进去的数据不离开浏览器」这个承诺不受影响。这也是不接
+Google Analytics 之类的原因：那些要注入第三方脚本，会自己发请求。
+
+网页上看：Cloudflare → `mk4.top` → Analytics & Logs → Traffic，
+按 Hostname 筛 `f.mk4.top`。
+
+两个接口的粒度不同：近 24 小时能按 hostname 拆到子域；按天汇总的那个
+只到域级别，拿不到单个子域，只能看趋势。
+
 ### Docker
 
 ```bash

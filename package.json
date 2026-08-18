@@ -12,7 +12,8 @@
     "test:watch": "vitest",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "deploy": "npm run build && wrangler deploy"
+    "deploy": "npm run build && wrangler deploy",
+    "traffic": "node scripts/traffic.js"
   },
   "devDependencies": {
     "jsdom": "^25.0.1",
