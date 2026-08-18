@@ -141,6 +141,7 @@ tests/
 scripts/
   perf-scale.js       分级性能测试（解析 / 序列化 / DOM）
   tree-perf.js        树形视图展开与折叠的性能测试
+wrangler.json         Cloudflare Workers 部署配置
 docker/nginx.conf     容器里的静态服务配置
 ```
 
@@ -172,35 +173,32 @@ npm run format     # Prettier 格式化
 
 线上：**https://f.mk4.top**
 
-### Cloudflare Pages
+### Cloudflare Workers
 
 ```bash
-npm run deploy      # build + wrangler pages deploy
+npm run deploy      # build + wrangler deploy
 ```
+
+配置全在 `wrangler.json` 里：`assets.directory` 指向 `dist/`，
+`routes` 声明自定义域名。静态站点不需要写 Worker 代码。
 
 首次配置：
 
 ```bash
 npx wrangler login
-npx wrangler pages project create f-mk4 --production-branch main
-npx wrangler pages deploy dist --project-name f-mk4
+npm run deploy
 ```
 
-自定义域名分两步。DNS 侧加一条 `f` CNAME → `f-mk4.pages.dev`，开代理（橙云）；
-Pages 侧登记这个域名 —— Wrangler 4 没有 `pages domain` 子命令，走 API：
+域名由 `wrangler.json` 的 `routes` 带 `custom_domain: true` 自动接管，
+Cloudflare 会自己建 DNS 记录 —— **前提是那个 hostname 上不能有已存在的
+A/CNAME 记录**，否则报 `code: 100117`，得先去 DNS 面板删掉。这一点和
+Pages 相反：Pages 要求你手动加 CNAME，Workers 要求你别加。
 
-```bash
-curl -X POST \
-  "https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/pages/projects/f-mk4/domains" \
-  -H "Authorization: Bearer <TOKEN>" -H "Content-Type: application/json" \
-  --data '{"name":"f.mk4.top"}'
-```
+绑定后几分钟内可能返回 522，那是证书签发中的过渡状态，不用动配置。
 
-两点容易误判：
-
-- 绑定后几分钟内访问返回 **522**，那是证书签发中的过渡状态，不用动配置。
-- 开代理时权威 NS 会把 CNAME 拍平成 A 记录（CNAME flattening），
-  所以 `dig` 查到 A 记录**不代表**类型填错了。
+> 用 Workers 而不是 Pages：Cloudflare 已把 Pages 转为维护模式，新功能
+> 都在 Workers 上。对纯静态站点两者性能没有区别，迁过来只是为了以后
+> 想加服务端能力（分享链接、API）时不用再搬一次。
 
 ### Docker
 

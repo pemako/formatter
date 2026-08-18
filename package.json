@@ -12,7 +12,7 @@
     "test:watch": "vitest",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "deploy": "npm run build && wrangler pages deploy dist --project-name f-mk4"
+    "deploy": "npm run build && wrangler deploy"
   },
   "devDependencies": {
     "jsdom": "^25.0.1",

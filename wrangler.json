@@ -1,5 +1,14 @@
 {
-  "name": "formatter",
+  "name": "f-mk4",
   "compatibility_date": "2026-08-18",
-  "pages_build_output_dir": "dist"
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    {
+      "pattern": "f.mk4.top",
+      "custom_domain": true
+    }
+  ]
 }
