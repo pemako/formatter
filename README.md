@@ -1,6 +1,6 @@
 # JSON / YAML Formatter
 
-仿 [jsonformatter.org](https://jsonformatter.org/) 的在线工具：JSON 与 YAML 的格式化、校验、压缩、树形浏览，以及两种格式互转。
+JSON 与 YAML 的格式化、校验、压缩、树形浏览，以及两种格式互转。
 
 前端纯静态，Vite 构建，无运行时依赖 —— 所有解析与渲染都在浏览器本地完成，不向外发任何请求。
 
