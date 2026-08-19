@@ -23,6 +23,7 @@ const dom = {
   viewTree: $('view-tree'),
   viewText: $('view-text'),
   outputCode: $('output-code'),
+  textSizer: $('text-sizer'),
   statusbar: $('statusbar'),
   statusBadge: $('status-badge'),
   statusMsg: $('status-message'),
@@ -49,7 +50,6 @@ const state = {
   formatted: '', // 与 node 对应的文本输出，供复制/下载
   errorLine: 0, // 出错行，用于行号高亮；0 表示无错
   errorIndex: -1,
-  plainOnly: false, // 输出过大，已降级为纯文本（不上高亮）
 }
 
 const tree = new TreeView(dom.viewTree, {
@@ -136,55 +136,92 @@ function emit(node, opts) {
 const formatLabel = (f) => (f === 'yaml' ? 'YAML' : 'JSON')
 const fileExt = () => (state.outFormat === 'yaml' ? 'yaml' : 'json')
 
-/**
- * 输出超过这个体积就不做语法高亮，直接上纯文本。
- * 判断的是「输出文本的字符数」，不是输入文件的大小。
+/* ══ 文本视图：虚拟滚动 ═════════════════════════════ */
+
+/*
+ * 只把视口内的行放进 DOM，所以任意大小的输出都能带语法高亮 ——
+ * 不再需要「超过 N 就关掉颜色」那种降级。
  *
- * 高亮会给每个 token 包一层 <span>，代价全在 DOM：每 MB 文本大约产生
- * 14 万个元素，浏览器要为每个都算布局。解析本身根本不是瓶颈
- * （2 MB 的 JSON 解析只要 35ms）。
+ * 高亮的代价全在 DOM：每个 token 一层 <span>，每 MB 文本约 14 万个元素，
+ * 浏览器要为每个都算布局。以前的做法是整份塞进 innerHTML，于是只能划一条
+ * 512 KB 的线（实测 1 MB 在 Firefox 上就滑不动了）。现在 DOM 里永远只有
+ * 几十行，代价与文件大小无关。
  *
- * 512 KB 是跨浏览器实测的结果，以 Firefox 为准：
- *   512 KB → Firefox 与 Safari 都流畅
- *   1 MB   → Safari 流畅，Firefox 一滑就卡住不动
- *   2 MB   → 都明显卡顿
- * 引擎差异很大，Safari 能吃下的量 Firefox 扛不住，所以别拿单一浏览器
- * （尤其别只拿 Chromium）的数据来放宽这个值。
- *
- * 再往上不仅更卡，高亮字符串还会撞上 V8 的字符串长度上限直接抛
- * RangeError（实测约 110 MB 输入）。超限就放弃颜色保可用性 ——
- * 内容一个字不少，只是不上色，状态栏会说明原因。
- *
- * 想同时要颜色和大文件，得做虚拟滚动（只渲染视口内的行），
- * 而不是调高这个数。
+ * 能这么切分的前提：换行符只出现在 <span> 之外，每行的标记自闭合。
+ * 这一点由 tests/parser.test.js 与 tests/yaml.test.js 里的用例锁住。
  */
-const HIGHLIGHT_LIMIT = 512 * 1024
+
+const TEXT_OVERSCAN = 8 // 视口上下各多渲染几行，滚动时不露白
+
+/** 当前输出的所有行；纯文本与高亮各存一份，避免滚动时重复序列化。 */
+const textLines = { plain: [], html: [] }
+let textFirst = -1 // 已渲染区间的首行，避免重复绘制
+let textLineHeight = 0
+
+/** 量一次行高，跟着 CSS 走。 */
+function textRowHeight() {
+  if (!textLineHeight) {
+    const h = parseFloat(getComputedStyle(dom.outputCode).lineHeight)
+    textLineHeight = Number.isFinite(h) && h > 0 ? h : 20
+  }
+  return textLineHeight
+}
 
 /**
- * 把文本写进输出区：小文件带高亮，大文件退回纯文本。
- * @param {string} plain 已经算好的纯文本输出，避免重复序列化
- * @returns {boolean} 是否上了高亮
+ * 把输出交给文本视图。只切分与记账，不立即渲染整份内容。
+ * @param {string} plain 已算好的纯文本，避免重复序列化
  */
 function paintText(node, plain, opts) {
   const options = opts || {}
+  const html = emit(node, { compact: options.compact, html: true })
 
-  if (plain.length > HIGHLIGHT_LIMIT) {
-    // textContent 不解析标记，浏览器只建一个文本节点，快且不会撞长度上限
-    dom.outputCode.textContent = plain
-    state.plainOnly = true
-    return false
+  textLines.plain = plain.split('\n')
+  textLines.html = html.split('\n')
+
+  // 行数对不上说明高亮与纯文本的换行处理不一致，那样滚动会错位。
+  // 宁可退回整份渲染，也不要显示错位的内容。
+  if (textLines.html.length !== textLines.plain.length) {
+    dom.textSizer.style.height = ''
+    dom.outputCode.style.transform = ''
+    dom.outputCode.innerHTML = html
+    textFirst = -1
+    return true
   }
-  dom.outputCode.innerHTML = emit(node, {
-    compact: options.compact,
-    html: true,
-  })
-  state.plainOnly = false
+
+  // 加 20px 对应 code 的上下 padding，否则滚到底会差一截
+  dom.textSizer.style.height = `${textLines.plain.length * textRowHeight() + 20}px`
+  textFirst = -1
+  paintTextRows()
   return true
 }
 
-/** 降级成纯文本时给状态栏加一句说明，免得用户以为是坏了。 */
-const plainOnlyNote = () =>
-  state.plainOnly ? `（内容较大，已关闭语法高亮以保持流畅）` : ''
+/** 渲染当前视口对应的那几十行。 */
+function paintTextRows() {
+  const total = textLines.html.length
+  if (!total) return
+
+  const lh = textRowHeight()
+  const top = dom.output.scrollTop
+  const visible = Math.ceil(dom.output.clientHeight / lh) + TEXT_OVERSCAN * 2
+  const first = Math.max(0, Math.floor(top / lh) - TEXT_OVERSCAN)
+  const last = Math.min(total, first + visible)
+
+  if (first === textFirst) return
+  textFirst = first
+
+  dom.outputCode.innerHTML = textLines.html.slice(first, last).join('\n')
+  dom.outputCode.style.transform = `translateY(${first * lh}px)`
+}
+
+/** 清掉文本视图的内容与记账。 */
+function clearText() {
+  textLines.plain = []
+  textLines.html = []
+  textFirst = -1
+  dom.outputCode.textContent = ''
+  dom.outputCode.style.transform = ''
+  dom.textSizer.style.height = ''
+}
 
 /**
  * 记下 / 还原状态栏。
@@ -356,7 +393,7 @@ function updateOutputStats() {
 const GUTTER_OVERSCAN = 10 // 视口上下各多画几行，滚动时不露白
 
 let gutterLines = -1
-let gutterFirst = -1 // 当前已渲染区间的首行，避免重复绘制
+let gutterKey = '' // 已渲染区间的指纹（首行-末行-出错行），避免重复绘制
 let gutterLineHeight = 0
 
 /** 量一次行高（跟着 CSS 走，不硬编码）。只在首次与窗口尺寸变化时重新测。 */
@@ -370,13 +407,20 @@ function lineHeight() {
 
 /**
  * textarea 的可视高度。
- * clientHeight 会触发同步布局，大文件下代价极高，所以缓存起来：
- * 它只受窗口尺寸与分栏位置影响，跟内容多少无关。
+ *
+ * clientHeight 会触发同步布局，大文件下代价极高（20 MB 时首次读要 3 秒），
+ * 所以缓存起来 —— 它只受窗口尺寸与分栏位置影响，跟内容多少无关。
+ *
+ * 但缓存不能认 0：脚本在 DOMContentLoaded 前跑时布局还没完成，
+ * clientHeight 是 0，那时缓存下来就会一直只画一行。所以拿到 0 就不缓存，
+ * 下次再问，并给一个够用的兜底值撑过首帧。
  */
 let gutterViewport = 0
 function viewportHeight() {
-  if (!gutterViewport) gutterViewport = dom.input.clientHeight || 400
-  return gutterViewport
+  if (gutterViewport) return gutterViewport
+  const h = dom.input.clientHeight
+  if (h > 0) gutterViewport = h
+  return h || 600
 }
 
 /**
@@ -388,7 +432,7 @@ function renderGutter(force) {
   gutterLines = count
 
   if (changed || force) {
-    gutterFirst = -1 // 区间作废，下面必然重画
+    gutterKey = '' // 区间作废，下面必然重画
     dom.gutter.style.minWidth = `${String(count).length * 8 + 24}px`
   }
 
@@ -416,9 +460,12 @@ function paintGutter(scrollTop) {
   const first = Math.max(1, Math.floor(top / lh) - GUTTER_OVERSCAN + 1)
   const last = Math.min(gutterLines, first + visible)
 
-  // 区间没变就只需要更新平移量，不必重建元素
-  if (first !== gutterFirst) {
-    gutterFirst = first
+  // 区间没变就只需要更新平移量，不必重建元素。
+  // 指纹要带上 last：首帧读到的 clientHeight 可能偏小（布局未完成），
+  // 下一帧校正时首行往往还是同一个，只看 first 会误判成「不用重画」。
+  const key = `${first}-${last}-${state.errorLine}`
+  if (key !== gutterKey) {
+    gutterKey = key
     let html = ''
     for (let i = first; i <= last; i++) {
       html +=
@@ -432,12 +479,21 @@ function paintGutter(scrollTop) {
 
 dom.input.addEventListener('scroll', paintGutter)
 
+// 文本视图滚动时重画可见行；树形视图不需要（它自己懒渲染）
+dom.output.addEventListener('scroll', () => {
+  if (state.view === 'text') paintTextRows()
+})
+
 // 视口高度变了，可见行数也变；行高也可能因字体加载而改变
 window.addEventListener('resize', () => {
   gutterViewport = 0
   gutterLineHeight = 0
-  gutterFirst = -1
+  gutterKey = ''
   paintGutter()
+
+  textLineHeight = 0
+  textFirst = -1
+  if (state.view === 'text') paintTextRows()
 })
 
 /* ══ 核心动作 ═══════════════════════════════════════ */
@@ -461,12 +517,17 @@ function parseInput(lenient) {
     dom.editor.classList.remove('has-error')
     dom.output.classList.remove('has-content')
     dom.viewTree.textContent = ''
-    dom.outputCode.textContent = ''
+    clearText()
     updateOutputStats()
     renderGutter()
     setStatus('idle', '就绪', '等待输入')
     return null
   }
+
+  // 行号槽要跟当前内容对齐。走 input 事件时它已经画过了，但内容也可能是
+  // 粘贴、拖放或程序设进来的 —— 那些路径没经过 input 事件。
+  // renderGutter 自己会判断行数有没有变，重复调用不会多花时间。
+  renderGutter()
 
   const detected = resolveInFormat(text)
   const inFormat = detected.format
@@ -537,7 +598,7 @@ function reportSuccess(warnings, verb) {
       first.index,
     )
   } else {
-    setStatus('ok', '有效', `${verb}成功，${conv} 语法正确${plainOnlyNote()}`)
+    setStatus('ok', '有效', `${verb}成功，${conv} 语法正确`)
   }
 }
 
@@ -1012,8 +1073,8 @@ function setOutFormat(format, opts) {
         'ok',
         '有效',
         from === to
-          ? `输出为 ${to}${plainOnlyNote()}`
-          : `已转换为 ${to}（输入是 ${from}）${plainOnlyNote()}`,
+          ? `输出为 ${to}`
+          : `已转换为 ${to}（输入是 ${from}）`,
       )
       toast(from === to ? `输出为 ${to}` : `已转换为 ${to}（输入是 ${from}）`)
     },

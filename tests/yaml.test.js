@@ -1080,6 +1080,35 @@ test('flow 模式的 html 输出', () => {
   ok(html.includes('tok-key'), html)
 })
 
+test('高亮输出按行切开后，每行的 span 都闭合', () => {
+  // 文本视图的虚拟滚动依赖这个前提。块标量（|）尤其要当心：
+  // 那里的换行是内容本身，必须落在 span 之外才能安全切分。
+  const balanced = (l) =>
+    (l.match(/<span/g) || []).length === (l.match(/<\/span>/g) || []).length
+
+  const samples = [
+    '{"a":1,"b":[1,2]}',
+    '{"note":"line1\\nline2\\n"}', // 会走块标量
+    '{"note":"line1\\nline2"}', // |- 截断
+    '{"multi":"a\\n\\n\\nb\\n"}', // 内含空行
+    '{"nested":{"deep":{"text":"x\\ny\\n"}}}',
+  ]
+
+  for (const json of samples) {
+    const html = jsonToYaml(json, { indent: 2, html: true })
+    const bad = html.split('\n').filter((l) => !balanced(l))
+    eq(bad.length, 0, `${json} 的这些行 span 不闭合：${JSON.stringify(bad)}`)
+  }
+})
+
+test('块标量的高亮与纯文本行数一致', () => {
+  // 切分后两者行数必须对得上，否则虚拟滚动会错位
+  const json = '{"a":1,"note":"l1\\nl2\\nl3\\n","b":2}'
+  const plain = jsonToYaml(json, { indent: 2 })
+  const html = jsonToYaml(json, { indent: 2, html: true })
+  eq(html.split('\n').length, plain.split('\n').length, '行数不一致')
+})
+
 /* ══ 18. 统计复用 ═════════════════════════════════════ */
 
 test('YAML 解析出的树能直接喂给 stats', () => {

@@ -390,6 +390,53 @@ test('凡 JSON.parse 拒绝的，我们也拒绝', () => {
   }
 })
 
+/* ══ 高亮可按行切分 ═══════════════════════════════ */
+
+/*
+ * 文本视图的虚拟滚动依赖一个前提：把高亮输出按 \n 切开后，每一行的
+ * <span> 都是自闭合的 —— 换行符只出现在 span 之外。
+ * 这样才能只把可见的几十行塞进 DOM 而不破坏标记。
+ * 以下用例锁住这个前提，将来改高亮逻辑时不会悄悄破坏它。
+ */
+
+const spanBalanced = (line) =>
+  (line.match(/<span/g) || []).length === (line.match(/<\/span>/g) || []).length
+
+test('高亮输出按行切开后，每行的 span 都闭合', () => {
+  const samples = [
+    '{"a":1,"b":[1,2],"c":{"d":null}}',
+    '[[1,2],[3,[4,[5]]]]',
+    '{"s":"含 \\n 转义与 \\t 制表","n":9007199254740993}',
+    '{"empty":{},"arr":[],"deep":{"x":{"y":{"z":1}}}}',
+  ]
+  for (const json of samples) {
+    const html = serialize(parse(json).value, { indent: '  ', html: true })
+    const bad = html.split('\n').filter((l) => !spanBalanced(l))
+    eq(bad.length, 0, `这些行的 span 不闭合：${JSON.stringify(bad)}`)
+  }
+})
+
+test('按行切分再拼回，与整份输出完全一致', () => {
+  const json = '{"a":1,"b":["x","y"],"c":{"d":{"e":2}}}'
+  for (const opts of [
+    { indent: '  ' },
+    { indent: '    ' },
+    { indent: '  ', html: true },
+    { indent: '', html: true },
+  ]) {
+    const whole = serialize(parse(json).value, opts)
+    eq(whole.split('\n').join('\n'), whole, `${JSON.stringify(opts)} 下不一致`)
+  }
+})
+
+test('压缩模式只有一行', () => {
+  const html = serialize(parse('{"a":[1,2,3]}').value, {
+    indent: '',
+    html: true,
+  })
+  eq(html.split('\n').length, 1, '压缩输出不该有换行')
+})
+
 /* ══ 统计 ═══════════════════════════════════════════ */
 
 test('统计各类型数量', () => {

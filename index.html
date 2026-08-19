@@ -152,10 +152,11 @@
 
         <div class="output" id="output">
           <div class="view view-tree is-active" id="view-tree"></div>
-          <pre
-            class="view view-text"
-            id="view-text"
-          ><code id="output-code"></code></pre>
+          <!--
+            文本视图只渲染视口内的行：text-sizer 撑出总高度让滚动条正确，
+            output-code 里装可见的那几十行，靠 transform 平移跟随滚动。
+          -->
+          <pre class="view view-text" id="view-text"><div class="text-sizer" id="text-sizer"></div><code id="output-code"></code></pre>
           <div class="placeholder" id="placeholder">
             <p><strong>格式化后的结果会显示在这里。</strong></p>
             <p>

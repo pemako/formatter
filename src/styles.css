@@ -560,12 +560,33 @@ body.is-resizing {
   display: block;
 }
 
+/*
+ * 文本视图是虚拟滚动的：text-sizer 撑出「总行数 × 行高」让滚动条长度正确，
+ * output-code 只装可见的那几十行，用 transform 平移到对应位置。
+ * 所以 view-text 需要建立定位上下文，code 要绝对定位。
+ */
 .view-text {
+  position: relative;
   margin: 0;
-  padding: 10px 12px;
+  padding: 0;
   font: 13px/1.55 var(--mono);
   white-space: pre;
   tab-size: 2;
+}
+
+/* 只为撑高度，本身不可见 */
+.text-sizer {
+  width: 1px;
+  pointer-events: none;
+}
+
+.view-text > #output-code {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  padding: 10px 12px;
+  will-change: transform;
 }
 
 .view-tree {

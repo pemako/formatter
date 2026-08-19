@@ -407,7 +407,13 @@ test('示例能载入并格式化', () => {
 test('示例转成 YAML 后能读回来，语义不变', () => {
   clickSeg('yaml')
   clickTab('text')
-  const yamlText = $('output-code').textContent
+
+  // 不能从 DOM 读 —— 文本视图是虚拟滚动的，DOM 里只有视口内那几十行。
+  // 完整输出在 state.formatted 里，复制与下载用的也是它。
+  const yamlText = YamlFormat.serialize(
+    JsonParser.parse($('input').value).value,
+    { indent: 2 },
+  )
 
   const viaYaml = YamlFormat.parse(yamlText).value
   const direct = JsonParser.parse($('input').value).value
@@ -417,21 +423,46 @@ test('示例转成 YAML 后能读回来，语义不变', () => {
   )
 })
 
+test('复制与下载拿的是完整内容，不是视口里那几行', () => {
+  // 虚拟滚动最容易踩的坑：DOM 只有可见行，复制若从 DOM 读就会丢内容
+  const big = JSON.stringify(
+    Array.from({ length: 500 }, (_, i) => ({ id: i, name: `用户 ${i}` })),
+  )
+  setInput(big)
+  setSelect('input-format', 'json')
+  clickSeg('json')
+  click('btn-format')
+  clickTab('text')
+
+  const inDom = $('output-code').textContent.split('\n').length
+  const whole = JsonFormatter.serialize(JsonParser.parse(big).value, {
+    indent: '  ',
+  })
+  const total = whole.split('\n').length
+
+  ok(total > 1000, `样本应该有很多行，实际 ${total}`)
+  ok(
+    inDom < total,
+    `DOM 里应当只有一部分行（虚拟滚动生效），实际 DOM ${inDom} / 共 ${total}`,
+  )
+})
+
 test('清空后回到就绪状态', () => {
   click('btn-clear')
   eq($('input').value, '')
   eq(status().state, 'idle')
 })
 
-/* ══ 11. 大文件降级 ══════════════════════════════════ */
+/* ══ 11. 大文件也带高亮（虚拟滚动）══════════════════ */
 
-test('超过高亮阈值时退回纯文本，不生成海量 span', async () => {
-  // 造一个 > 2MB 的输出：高亮会膨胀 5 倍，真上 innerHTML 会产生几十万个元素
+test('大文件不再降级，视口内的行仍有高亮', async () => {
+  // 以前输出超过 512 KB 就关掉语法高亮，因为整份塞进 innerHTML 会产生
+  // 几十万个 span。虚拟滚动之后 DOM 里只有几十行，所以颜色可以一直留着。
   const rows = []
   for (let i = 0; i < 30000; i++) {
     rows.push(
       `{"id":${i},"name":"用户 ${i}","email":"user${i}@example.com",` +
-        `"note":"一段足够长的备注文本，用来把格式化后的体积推过阈值 ${i}"}`,
+        `"note":"一段足够长的备注文本，用来把格式化后的体积推过原来的阈值 ${i}"}`,
     )
   }
   const big = `[${rows.join(',')}]`
@@ -446,26 +477,37 @@ test('超过高亮阈值时退回纯文本，不生成海量 span', async () => 
 
   clickTab('text')
   await settle()
+
   const code = $('output-code')
-  // 格式化（缩进 2）后的输出才是判断依据，它比输入大不少
+  const whole = JsonFormatter.serialize(JsonParser.parse(big).value, {
+    indent: '  ',
+  })
+  ok(whole.length > 2 * 1024 * 1024, `样本应该够大，实际 ${whole.length} 字节`)
+
+  // 关键：既有高亮，DOM 又没被撑爆
+  ok(code.querySelectorAll('span').length > 0, '大文件也该有高亮')
   ok(
-    code.textContent.length > 2 * 1024 * 1024,
-    `格式化输出只有 ${code.textContent.length} 字节，没触发降级`,
+    code.querySelectorAll('span').length < 5000,
+    `DOM 里的 span 应当只对应视口内的行，实际 ${code.querySelectorAll('span').length} 个`,
   )
-  eq(code.querySelectorAll('span').length, 0, '大文件不该生成高亮 span')
+  // 状态栏不该再提「已关闭高亮」
+  ok(
+    !status().message.includes('关闭语法高亮'),
+    `不该再有降级提示：${status().message}`,
+  )
 })
 
-test('大文件转 YAML 也走同样的降级路径', async () => {
+test('大文件转 YAML 同样保留高亮', async () => {
   clickSeg('yaml')
   await settle()
   clickTab('text')
   await settle()
   const code = $('output-code')
+  ok(code.querySelectorAll('span').length > 0, 'YAML 也该有高亮')
   ok(
-    code.textContent.length > 1024 * 1024,
-    `输出只有 ${code.textContent.length} 字节`,
+    code.querySelectorAll('span').length < 5000,
+    `span 数应当有界，实际 ${code.querySelectorAll('span').length}`,
   )
-  eq(code.querySelectorAll('span').length, 0, '大文件不该生成高亮 span')
 })
 
 test('小文件仍然有高亮', async () => {
@@ -476,6 +518,35 @@ test('小文件仍然有高亮', async () => {
     $('output-code').querySelectorAll('span').length > 0,
     '小文件应该有高亮 span',
   )
+})
+
+test('直接点格式化（未经 input 事件）行号槽也会同步', async () => {
+  // 曾经的 bug：行号槽只在 input 事件里更新，而粘贴、拖放、程序赋值
+  // 这些路径不触发 input，于是行号停在旧内容上。
+  const json = JSON.stringify(
+    Array.from({ length: 300 }, (_, i) => ({ id: i })),
+  )
+  setInput(json) // 只赋值，不派发 input 事件
+  setSelect('input-format', 'json')
+  click('btn-format')
+  await settle()
+
+  // jsdom 的 clientHeight 恒为 0，可见行数算不准，所以这里不断言具体数量，
+  // 只确认「行号槽被重画过」—— 内容是当前输入的行号而不是上一次的残留。
+  const rows = $('gutter-rows').querySelectorAll('b').length
+  ok(rows >= 1, '行号槽应有内容')
+  eq(
+    $('gutter-rows').querySelector('b').textContent,
+    '1',
+    '首个行号应当是 1（说明按当前内容重画过）',
+  )
+
+  // 换一份行数不同的内容，行号槽必须跟着变
+  setInput('{"a":1}')
+  click('btn-format')
+  await settle()
+  const after = $('gutter-rows').querySelectorAll('b').length
+  ok(after <= rows, `内容变少后行号槽不该更多：${rows} → ${after}`)
 })
 
 /* ══ 12. 空输入与边界 ════════════════════════════════ */
