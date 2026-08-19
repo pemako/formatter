@@ -438,9 +438,14 @@ body.is-resizing {
   background: var(--editor-bg);
 }
 
+/*
+ * 宽度由 JS 按最大行号的位数算（见 renderGutter），所以这里不设 min-width ——
+ * 设了会顶住计算结果，一位数行号也占掉 44px。
+ * 左右内边距要与那个公式里的 14px 对得上：6px + 8px。
+ */
 .gutter {
   flex: 0 0 auto;
-  padding: 10px 8px 10px 12px;
+  padding: 10px 8px 10px 6px;
   border-right: 1px solid var(--border);
   background: var(--gutter-bg);
   color: var(--gutter-text);
@@ -449,7 +454,7 @@ body.is-resizing {
   white-space: pre;
   overflow: hidden;
   user-select: none;
-  min-width: 44px;
+  box-sizing: content-box;
   /* rows 绝对定位叠在里面，这里建立定位上下文 */
   position: relative;
 }

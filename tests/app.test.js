@@ -599,6 +599,45 @@ test('滚动时不该频繁重建 DOM', async () => {
   )
 })
 
+test('滚动输入框后行号不消失', async () => {
+  // 曾经的 bug：addEventListener('scroll', paintGutter) 把 Event 对象
+  // 当成 scrollTop 参数传进去，算出的行号区间是 NaN，循环一次不执行，
+  // innerHTML 被清空 —— 一滑动行号就整片消失。
+  setInput(Array.from({ length: 200 }, (_, i) => `  "k${i}": ${i},`).join('\n'))
+  setSelect('input-format', 'json')
+  $('input').dispatchEvent(new Event('input', { bubbles: true }))
+  await new Promise((r) => setTimeout(r, 60))
+
+  const before = $('gutter-rows').querySelectorAll('b').length
+  ok(before > 0, `滚动前该有行号，实际 ${before} 个`)
+
+  $('input').scrollTop = 400
+  $('input').dispatchEvent(new Event('scroll', { bubbles: true }))
+
+  const after = $('gutter-rows').querySelectorAll('b').length
+  ok(after > 0, `滚动后行号不该消失，实际 ${after} 个`)
+  ok(
+    !$('gutter-rows').style.transform.includes('NaN'),
+    `transform 不该是 NaN：${$('gutter-rows').style.transform}`,
+  )
+})
+
+test('行号槽宽度随位数自适应', async () => {
+  const widthFor = async (lines) => {
+    setInput(Array.from({ length: lines }, (_, i) => `${i},`).join('\n'))
+    $('input').dispatchEvent(new Event('input', { bubbles: true }))
+    await new Promise((r) => setTimeout(r, 60))
+    return $('gutter').style.width
+  }
+
+  const w2 = await widthFor(50) // 2 位数
+  const w4 = await widthFor(2000) // 4 位数
+
+  // jsdom 不算布局，所以比较的是 JS 写上去的 calc 表达式里的位数
+  ok(w2.includes('2ch'), `50 行应按 2 位算，实际 ${w2}`)
+  ok(w4.includes('4ch'), `2000 行应按 4 位算，实际 ${w4}`)
+})
+
 /* ══ 移动端面板切换 ═══════════════════════════════════ */
 
 test('面板切换条能切换 workspace 的 data-pane', () => {

@@ -458,7 +458,10 @@ function renderGutter(force) {
 
   if (changed || force) {
     gutterKey = '' // 区间作废，下面必然重画
-    dom.gutter.style.minWidth = `${String(count).length * 8 + 24}px`
+    // 宽度跟着最大行号的位数走。用 ch 单位（等宽字体下就是一个数字的宽度）
+    // 比按 8px 估算准：字号变了、用户改了系统字体都不会算错。
+    // 8px/字符 + 24px 内边距在 5 位数时会多出十几像素的空白。
+    dom.gutter.style.width = `calc(${String(count).length}ch + 14px)`
   }
 
   // 内容刚变时读 scrollTop 会强制浏览器完成整个 textarea 的排版 ——
@@ -502,7 +505,9 @@ function paintGutter(scrollTop) {
   dom.gutterRows.style.transform = `translateY(${(first - 1) * lh - top}px)`
 }
 
-dom.input.addEventListener('scroll', paintGutter)
+// 注意要包一层：直接传 paintGutter 会把 Event 对象当成 scrollTop 参数，
+// 算出的行号区间是 NaN，行号会整片消失。
+dom.input.addEventListener('scroll', () => paintGutter())
 
 /*
  * 文本视图滚动时重画可见行；树形视图不需要（它自己懒渲染）。
