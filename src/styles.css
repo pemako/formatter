@@ -538,11 +538,18 @@ body.is-resizing {
   font: 12.5px/1.4 var(--sans);
 }
 
+/*
+ * 结果计数。min-width 是为了让「1 / 3」变成「10 / 30」时按钮不左右跳，
+ * 但没搜索时内容为空，那 52px 就是白占 —— 空了就不留位。
+ */
 .search-count {
   font: 11px/1.4 var(--mono);
   color: var(--text-dim);
-  min-width: 52px;
   text-align: right;
+}
+
+.search-count:not(:empty) {
+  min-width: 52px;
 }
 
 .output {
