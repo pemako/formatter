@@ -35,7 +35,20 @@
       </nav>
     </header>
 
-    <main class="workspace" data-view="tree">
+    <!--
+      窄屏用的面板切换条：手机上同时显示输入与输出，两个都不够用，
+      所以改成一次看一个。宽屏隐藏（见 styles.css 的 media query）。
+    -->
+    <div class="pane-switch" id="pane-switch" role="tablist">
+      <button class="pane-switch-btn is-active" data-pane="input" role="tab">
+        输入
+      </button>
+      <button class="pane-switch-btn" data-pane="output" role="tab">
+        输出
+      </button>
+    </div>
+
+    <main class="workspace" data-view="tree" data-pane="input">
       <!-- ── 输入面板 ───────────────────────────────────────── -->
       <section class="pane" id="pane-input">
         <div class="pane-head">
@@ -156,7 +169,10 @@
             文本视图只渲染视口内的行：text-sizer 撑出总高度让滚动条正确，
             output-code 里装可见的那几十行，靠 transform 平移跟随滚动。
           -->
-          <pre class="view view-text" id="view-text"><div class="text-sizer" id="text-sizer"></div><code id="output-code"></code></pre>
+          <pre
+            class="view view-text"
+            id="view-text"
+          ><div class="text-sizer" id="text-sizer"></div><code id="output-code"></code></pre>
           <div class="placeholder" id="placeholder">
             <p><strong>格式化后的结果会显示在这里。</strong></p>
             <p>

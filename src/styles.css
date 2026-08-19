@@ -838,6 +838,13 @@ mark.hit.is-current {
 }
 
 /* ══ 窄屏：上下堆叠 ════════════════════════════════════ */
+/* 面板切换条：只在窄屏出现 */
+.pane-switch {
+  display: none;
+}
+
+/* ══ 窄屏（平板竖屏及以下）══════════════════════════════ */
+
 @media (max-width: 860px) {
   .workspace {
     flex-direction: column;
@@ -853,6 +860,313 @@ mark.hit.is-current {
     height: auto;
     padding: 6px 10px;
     flex-wrap: wrap;
+  }
+}
+
+/* ══ 手机 ══════════════════════════════════════════════ */
+
+/*
+ * 手机上「上下各占一半」等于两个面板都不够用 —— 实测 320px 宽时
+ * 输入框只剩一行、输出区只有 15px 高。所以改成一次只显示一个面板，
+ * 顶部给一个切换条。
+ *
+ * 触发条件是「窄 或 矮」，不能只看宽度：手机横屏宽度有 667~932px，
+ * 按宽度判断就落回桌面布局了，可高度只剩 375~430px，上下分栏后
+ * 每个面板不到 150px，比竖屏更没法用。所以补一条 max-height 规则。
+ */
+@media (max-width: 640px), (max-height: 500px) {
+  /* 顶栏收紧：品牌名占地方，隐掉只留图标 */
+  .topbar {
+    gap: 8px;
+    padding: 6px 10px;
+  }
+  .brand-name {
+    display: none;
+  }
+  .topbar-actions {
+    gap: 10px;
+    flex: 1 1 auto;
+    justify-content: flex-end;
+  }
+
+  /* 切换条 */
+  .pane-switch {
+    display: flex;
+    gap: 0;
+    flex: 0 0 auto;
+    margin: 8px 10px 0;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--pane-bg);
+  }
+  .pane-switch-btn {
+    flex: 1 1 50%;
+    padding: 10px 0; /* 够 44px 触摸目标 */
+    border: 0;
+    background: transparent;
+    color: var(--text-dim);
+    font: 600 13px/1.2 var(--sans);
+    cursor: pointer;
+  }
+  .pane-switch-btn + .pane-switch-btn {
+    border-left: 1px solid var(--border);
+  }
+  .pane-switch-btn.is-active {
+    background: var(--accent);
+    color: #fff;
+  }
+
+  /* 一次只显示一个面板，占满剩余高度 */
+  .workspace {
+    padding: 8px 10px 10px;
+  }
+  .workspace[data-pane='input'] #pane-output,
+  .workspace[data-pane='output'] #pane-input {
+    display: none;
+  }
+  .pane {
+    flex: 1 1 100% !important;
+    min-width: 0;
+  }
+
+  /*
+   * 工具栏：手机屏幕高度金贵，按钮堆四行会把内容区压到只剩几行。
+   * 做法是让按钮在一行内横向滚动 —— 常用的（格式化、压缩）在最左边
+   * 直接可点，次要的滑一下就到，不必藏进菜单多一次点击。
+   */
+  .pane-head {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 8px;
+  }
+  .pane-head h2 {
+    display: none; /* 切换条已经说明了当前是哪个面板 */
+  }
+  .pane-title {
+    order: 1;
+    flex: 0 0 auto;
+  }
+  .toolbar {
+    order: 2;
+    width: 100%;
+    justify-content: flex-start;
+    gap: 6px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    /* 隐藏滚动条但保留滑动能力 —— 手机上那条横杠很丑 */
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .toolbar::-webkit-scrollbar {
+    display: none;
+  }
+  .toolbar .btn {
+    flex: 0 0 auto;
+    min-height: 34px;
+    padding: 7px 12px;
+    font-size: 13px;
+  }
+  .toolbar-sep {
+    display: none; /* 横向滚动时分隔线只会添乱 */
+  }
+  .toolbar-group {
+    display: contents; /* 让组内按钮直接参与横向排列 */
+  }
+
+  /* 标签与分段控件：横排，别被压成竖排单字 */
+  .tabs {
+    flex: 0 0 auto;
+  }
+  .tab {
+    white-space: nowrap;
+    padding: 8px 12px;
+    min-height: 36px;
+  }
+  .seg {
+    flex: 0 0 auto;
+  }
+  .seg-btn {
+    padding: 8px 12px;
+    min-height: 36px;
+  }
+
+  /*
+   * iOS 会在字号小于 16px 的输入框获得焦点时自动放大页面，
+   * 放大后布局全乱且不会自动还原，所以输入区强制 16px。
+   */
+  #input,
+  #tree-search {
+    font-size: 16px;
+  }
+
+  /*
+   * 手机上隐藏行号槽与输入格式下拉，把宽度和高度都留给内容。
+   *
+   * 行号不是纯装饰（出错时会高亮那一行），但状态栏本来就会写
+   * 「第 3 行 第 8 列」，手机上这点信息够了，不值得占掉一列宽度。
+   * 输入格式下拉的默认值就是「自动识别」，绝大多数时候不用碰。
+   * 两者在宽屏都照旧显示。
+   */
+  .gutter {
+    display: none;
+  }
+  #input {
+    padding-left: 12px;
+  }
+  .pane-title {
+    display: none;
+  }
+
+  /* 统计信息：手机上换行占两三行，缩小并允许截断 */
+  .stats {
+    font-size: 10.5px;
+    line-height: 1.3;
+  }
+
+  /* 树形视图：缩进减半，字号略小，横向可滚 */
+  .view-tree {
+    padding: 8px 10px 24px;
+    font-size: 12.5px;
+  }
+  .node-children {
+    padding-left: 12px;
+  }
+
+  /* 搜索栏 */
+  .search-bar {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+
+  /* 状态栏：允许两行，别把消息截断成看不懂 */
+  .statusbar {
+    height: auto;
+    min-height: 34px;
+    padding: 6px 10px;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+  .status-message {
+    font-size: 11.5px;
+    white-space: normal;
+  }
+}
+
+/* ══ 矮屏（手机横屏）════════════════════════════════════ */
+
+/*
+ * 横屏时高度只有 375~430px，而切换条 + 工具栏 + 搜索栏就要吃掉一半。
+ * 这里把所有横向条带压到最紧，把高度让给内容。
+ */
+@media (max-height: 500px) {
+  .topbar {
+    height: auto;
+    padding: 3px 10px;
+  }
+  .brand-mark {
+    width: 22px;
+    height: 22px;
+  }
+  .pane-switch {
+    margin: 4px 10px 0;
+  }
+  .pane-switch-btn {
+    padding: 5px 0;
+    font-size: 12px;
+  }
+  .workspace {
+    padding: 4px 10px 6px;
+  }
+  .pane-head {
+    padding: 4px 6px;
+    min-height: 0;
+  }
+  .toolbar .btn,
+  .tab,
+  .seg-btn {
+    min-height: 28px;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+  /*
+   * 横屏宽度有 667~932px，工具栏和搜索栏各占一行是浪费高度。
+   * 把 pane 变成两列网格：第一行左边工具栏、右边搜索栏，内容占满第二行。
+   */
+  #pane-output {
+    display: grid;
+    grid-template-columns: auto minmax(180px, 1fr);
+    grid-template-rows: auto 1fr auto;
+  }
+  #pane-output > .pane-head {
+    grid-column: 1;
+    grid-row: 1;
+    border-right: 1px solid var(--border);
+  }
+  #pane-output > .search-bar {
+    grid-column: 2;
+    grid-row: 1;
+    border-bottom: 1px solid var(--border);
+    padding: 4px 6px;
+  }
+  #pane-output > .output {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  #pane-output > .pane-foot {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+  .search-bar input {
+    padding: 4px 8px;
+  }
+
+  /*
+   * 横屏宽度够，让标签与按钮并排而不是各占一行。
+   * （竖屏时 .toolbar 是 width:100% 换到第二行的，这里覆盖掉。）
+   */
+  #pane-output > .pane-head {
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+  #pane-output > .pane-head > .toolbar {
+    width: auto;
+    order: 0;
+  }
+
+  /* 文本视图下搜索栏是隐藏的，此时工具栏占满整行 */
+  .workspace[data-view='text'] #pane-output > .pane-head {
+    grid-column: 1 / -1;
+    border-right: 0;
+  }
+  .pane-foot {
+    padding: 2px 8px;
+    min-height: 0;
+  }
+  .stats {
+    font-size: 10px;
+  }
+  .statusbar {
+    min-height: 26px;
+    padding: 3px 10px;
+  }
+}
+
+/* ══ 刘海屏与底部手势条 ════════════════════════════════ */
+
+@supports (padding: env(safe-area-inset-left)) {
+  @media (max-width: 640px), (max-height: 500px) {
+    .topbar {
+      padding-left: max(10px, env(safe-area-inset-left));
+      padding-right: max(10px, env(safe-area-inset-right));
+    }
+    .statusbar {
+      padding-bottom: max(6px, env(safe-area-inset-bottom));
+    }
+    .workspace {
+      padding-left: max(10px, env(safe-area-inset-left));
+      padding-right: max(10px, env(safe-area-inset-right));
+    }
   }
 }
 

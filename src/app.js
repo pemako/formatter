@@ -14,6 +14,7 @@ const $ = (id) => document.getElementById(id)
 
 const dom = {
   workspace: document.querySelector('.workspace'),
+  paneSwitch: $('pane-switch'),
   input: $('input'),
   gutter: $('gutter'),
   gutterRows: $('gutter-rows'),
@@ -642,6 +643,9 @@ function reportSuccess(warnings, verb) {
   }
 }
 
+/** 窄屏下（面板切换条可见时）为真。 */
+const isNarrow = () => dom.paneSwitch.offsetParent !== null
+
 function doFormat() {
   return withBusy(() => {
     const result = parseInput(false)
@@ -649,6 +653,8 @@ function doFormat() {
     state.node = result.value
     renderOutput()
     reportSuccess(result.warnings, '格式化')
+    // 手机上点完格式化要能看到结果，否则还停在输入面板上
+    if (isNarrow()) switchPane('output')
   }, '正在解析并格式化…')
 }
 
@@ -678,6 +684,7 @@ function doMinify() {
       '已压缩',
       `${formatBytes(before)} → ${formatBytes(after)}，减少 ${saved}%`,
     )
+    if (isNarrow()) switchPane('output')
   }, '正在压缩…')
 }
 
@@ -801,6 +808,37 @@ function switchView(view) {
   }
   savePrefs()
 }
+
+/* ══ 窄屏的面板切换 ═════════════════════════════════ */
+
+/*
+ * 手机上一次只显示一个面板（见 styles.css 的 640px media query）。
+ * 宽屏时这个条是隐藏的，两个面板并排，所以这里的状态不影响宽屏。
+ */
+function switchPane(pane) {
+  dom.workspace.dataset.pane = pane
+  dom.paneSwitch.querySelectorAll('.pane-switch-btn').forEach((btn) => {
+    const on = btn.dataset.pane === pane
+    btn.classList.toggle('is-active', on)
+    btn.setAttribute('aria-selected', String(on))
+  })
+
+  // 切到输出时按需补渲染：之前它是隐藏的，虚拟滚动量不到视口高度
+  if (pane === 'output' && state.node) {
+    textLineHeight = 0
+    textFirst = -1
+    if (state.view === 'text') paintTextRows(true)
+    else if (rendered.tree !== state.node) {
+      tree.render(state.node)
+      rendered.tree = state.node
+      runSearch()
+    }
+  }
+}
+
+dom.paneSwitch.querySelectorAll('.pane-switch-btn').forEach((btn) => {
+  btn.addEventListener('click', () => switchPane(btn.dataset.pane))
+})
 
 /* ══ 搜索 ═══════════════════════════════════════════ */
 

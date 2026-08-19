@@ -599,6 +599,46 @@ test('滚动时不该频繁重建 DOM', async () => {
   )
 })
 
+/* ══ 移动端面板切换 ═══════════════════════════════════ */
+
+test('面板切换条能切换 workspace 的 data-pane', () => {
+  // 手机上一次只显示一个面板，靠 workspace 上的 data-pane 控制
+  // （CSS 里 640px / 500px 断点下才生效，宽屏两个面板并排）
+  const btn = (p) =>
+    document.querySelector(`.pane-switch-btn[data-pane="${p}"]`)
+
+  ok(btn('input'), '缺少输入切换按钮')
+  ok(btn('output'), '缺少输出切换按钮')
+
+  btn('output').dispatchEvent(new Event('click', { bubbles: true }))
+  eq(document.querySelector('.workspace').dataset.pane, 'output')
+  eq(btn('output').classList.contains('is-active'), true)
+  eq(btn('input').classList.contains('is-active'), false)
+
+  btn('input').dispatchEvent(new Event('click', { bubbles: true }))
+  eq(document.querySelector('.workspace').dataset.pane, 'input')
+  eq(btn('input').classList.contains('is-active'), true)
+})
+
+test('宽屏下格式化不会切走面板', async () => {
+  // isNarrow 靠 offsetParent 判断切换条是否可见。jsdom 没有布局，
+  // offsetParent 恒为 null，等价于宽屏 —— 正好用来验证宽屏不跳转。
+  const btn = (p) =>
+    document.querySelector(`.pane-switch-btn[data-pane="${p}"]`)
+  btn('input').dispatchEvent(new Event('click', { bubbles: true }))
+
+  setInput('{"a":1}')
+  setSelect('input-format', 'json')
+  click('btn-format')
+  await settle()
+
+  eq(
+    document.querySelector('.workspace').dataset.pane,
+    'input',
+    '宽屏格式化后不该切换面板',
+  )
+})
+
 /* ══ 12. 空输入与边界 ════════════════════════════════ */
 
 test('空输入不报错', () => {
