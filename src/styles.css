@@ -1095,7 +1095,8 @@ mark.hit.is-current {
    */
   #pane-output {
     display: grid;
-    grid-template-columns: auto minmax(180px, 1fr);
+    /* 第二列按内容收缩（max-content），搜索框与上下按钮因此紧挨在一起 */
+    grid-template-columns: 1fr max-content;
     grid-template-rows: auto 1fr auto;
   }
   #pane-output > .pane-head {
@@ -1108,6 +1109,12 @@ mark.hit.is-current {
     grid-row: 1;
     border-bottom: 1px solid var(--border);
     padding: 4px 6px;
+    /* 内容靠左挤在一起，别让搜索框把上下按钮推到屏幕最右边 */
+    justify-content: flex-start;
+  }
+  #pane-output > .search-bar input {
+    flex: 0 0 auto;
+    width: 180px;
   }
   #pane-output > .output {
     grid-column: 1 / -1;
