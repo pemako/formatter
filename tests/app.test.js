@@ -549,6 +549,56 @@ test('直接点格式化（未经 input 事件）行号槽也会同步', async (
   ok(after <= rows, `内容变少后行号槽不该更多：${rows} → ${after}`)
 })
 
+test('滚动时不该频繁重建 DOM', async () => {
+  // 手感问题的根源：每滚一行就整段 innerHTML 重建，滚一屏要重建几十次，
+  // 表现为一格一格地顿。有了 overscan 缓冲与重建阈值之后，
+  // 小位移只更新 transform，不碰 DOM。
+  const json = JSON.stringify(
+    Array.from({ length: 3000 }, (_, i) => ({ id: i, name: `用户 ${i}` })),
+  )
+  setInput(json)
+  setSelect('input-format', 'json')
+  clickSeg('json')
+  click('btn-format')
+  await settle()
+  clickTab('text')
+  await settle()
+
+  const code = $('output-code')
+  const out = $('output')
+
+  // 数一数滚动过程中 innerHTML 被写了几次
+  let rebuilds = 0
+  const desc = Object.getOwnPropertyDescriptor(
+    window.Element.prototype,
+    'innerHTML',
+  )
+  Object.defineProperty(code, 'innerHTML', {
+    configurable: true,
+    get() {
+      return desc.get.call(this)
+    },
+    set(v) {
+      rebuilds++
+      desc.set.call(this, v)
+    },
+  })
+
+  // 连续小步滚动，模拟滚轮
+  for (let i = 1; i <= 20; i++) {
+    out.scrollTop = i * 40
+    out.dispatchEvent(new window.Event('scroll'))
+    await new Promise((r) => setTimeout(r, 20))
+  }
+
+  delete code.innerHTML // 还原成原型上的访问器
+
+  ok(
+    rebuilds < 10,
+    `20 次小步滚动不该重建这么多次：${rebuilds} 次（阈值与 overscan 应当挡住大部分）`,
+  )
+})
+
 /* ══ 12. 空输入与边界 ════════════════════════════════ */
 
 test('空输入不报错', () => {

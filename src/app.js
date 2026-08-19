@@ -151,7 +151,23 @@ const fileExt = () => (state.outFormat === 'yaml' ? 'yaml' : 'json')
  * 这一点由 tests/parser.test.js 与 tests/yaml.test.js 里的用例锁住。
  */
 
-const TEXT_OVERSCAN = 8 // 视口上下各多渲染几行，滚动时不露白
+/*
+ * 视口上下各多渲染多少行。
+ *
+ * 这个值直接决定滚动手感：太小就得频繁重建 DOM，滚快一点就跟不上，
+ * 表现为一格一格地顿。实测 8 行明显不够（一屏才 40 行左右），
+ * 给到两屏的量，滚动时绝大多数位移都落在已渲染的范围里，不用重画。
+ */
+const TEXT_OVERSCAN = 80
+
+/*
+ * 重建 DOM 的触发阈值：首行偏移超过这么多行才重画。
+ *
+ * 没有这个阈值的话，滚动一行就重建一次 —— 而重建是整段 innerHTML，
+ * 代价远大于单纯改 transform。有了 overscan 兜底，位移在阈值内时
+ * 只更新 transform 就够了，画面依然正确。
+ */
+const TEXT_REBUILD_STEP = 40
 
 /** 当前输出的所有行；纯文本与高亮各存一份，避免滚动时重复序列化。 */
 const textLines = { plain: [], html: [] }
@@ -191,26 +207,34 @@ function paintText(node, plain, opts) {
   // 加 20px 对应 code 的上下 padding，否则滚到底会差一截
   dom.textSizer.style.height = `${textLines.plain.length * textRowHeight() + 20}px`
   textFirst = -1
-  paintTextRows()
+  paintTextRows(true)
   return true
 }
 
 /** 渲染当前视口对应的那几十行。 */
-function paintTextRows() {
+function paintTextRows(force) {
   const total = textLines.html.length
   if (!total) return
 
   const lh = textRowHeight()
   const top = dom.output.scrollTop
   const visible = Math.ceil(dom.output.clientHeight / lh) + TEXT_OVERSCAN * 2
-  const first = Math.max(0, Math.floor(top / lh) - TEXT_OVERSCAN)
-  const last = Math.min(total, first + visible)
+  const want = Math.max(0, Math.floor(top / lh) - TEXT_OVERSCAN)
 
-  if (first === textFirst) return
-  textFirst = first
+  // 位移还在 overscan 的缓冲里，已渲染的行足够覆盖视口 —— 不重建 DOM。
+  // 这是手感的关键：重建是整段 innerHTML，比改 transform 贵得多。
+  if (
+    !force &&
+    textFirst >= 0 &&
+    Math.abs(want - textFirst) < TEXT_REBUILD_STEP
+  ) {
+    return
+  }
 
-  dom.outputCode.innerHTML = textLines.html.slice(first, last).join('\n')
-  dom.outputCode.style.transform = `translateY(${first * lh}px)`
+  textFirst = want
+  const last = Math.min(total, want + visible)
+  dom.outputCode.innerHTML = textLines.html.slice(want, last).join('\n')
+  dom.outputCode.style.transform = `translateY(${want * lh}px)`
 }
 
 /** 清掉文本视图的内容与记账。 */
@@ -479,10 +503,26 @@ function paintGutter(scrollTop) {
 
 dom.input.addEventListener('scroll', paintGutter)
 
-// 文本视图滚动时重画可见行；树形视图不需要（它自己懒渲染）
-dom.output.addEventListener('scroll', () => {
-  if (state.view === 'text') paintTextRows()
-})
+/*
+ * 文本视图滚动时重画可见行；树形视图不需要（它自己懒渲染）。
+ *
+ * 用 rAF 节流：一次滚动手势会连发几十个 scroll 事件，每个都同步算一遍
+ * 太浪费，而且 clientHeight/scrollTop 都是强制布局的读操作。
+ * 合并到一帧里做一次，滚动才跟手。
+ */
+let textScrollPending = false
+dom.output.addEventListener(
+  'scroll',
+  () => {
+    if (state.view !== 'text' || textScrollPending) return
+    textScrollPending = true
+    raf(() => {
+      textScrollPending = false
+      paintTextRows()
+    })
+  },
+  { passive: true },
+)
 
 // 视口高度变了，可见行数也变；行高也可能因字体加载而改变
 window.addEventListener('resize', () => {
@@ -493,7 +533,7 @@ window.addEventListener('resize', () => {
 
   textLineHeight = 0
   textFirst = -1
-  if (state.view === 'text') paintTextRows()
+  if (state.view === 'text') paintTextRows(true)
 })
 
 /* ══ 核心动作 ═══════════════════════════════════════ */
@@ -1072,9 +1112,7 @@ function setOutFormat(format, opts) {
       setStatus(
         'ok',
         '有效',
-        from === to
-          ? `输出为 ${to}`
-          : `已转换为 ${to}（输入是 ${from}）`,
+        from === to ? `输出为 ${to}` : `已转换为 ${to}（输入是 ${from}）`,
       )
       toast(from === to ? `输出为 ${to}` : `已转换为 ${to}（输入是 ${from}）`)
     },
