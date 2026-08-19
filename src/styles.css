@@ -242,6 +242,15 @@ textarea:focus-visible {
   font-size: 13px;
   cursor: pointer;
 }
+/* 语言按钮显示的是文字（EN / 中文），比图标按钮宽一点 */
+.lang-btn {
+  width: auto;
+  min-width: 34px;
+  padding: 0 7px;
+  font: 600 11.5px/1 var(--sans);
+  letter-spacing: 0.02em;
+}
+
 .icon-btn:hover {
   background: var(--accent-soft);
 }
@@ -296,6 +305,8 @@ body.is-resizing {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  /* 工具栏要能收缩，否则它会把标题挤出去 */
+  min-width: 0;
   gap: 12px;
   flex: 0 0 auto;
   padding: 7px 10px;
@@ -360,12 +371,34 @@ body.is-resizing {
   color: #fff;
 }
 
+/*
+ * 工具栏不换行，宽度不够就横向滚动。
+ *
+ * 换行（flex-wrap: wrap）在中文下看不出问题，但英文文案更长 ——
+ * 「打开文件 / 清空」变成「Open file / Clear」后就挤到第二行，
+ * 工具栏高度从 30px 涨到 65px，把内容区往下压。
+ * 横滑则不论语言长短都是一行。
+ */
 .toolbar {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
+  flex-wrap: nowrap;
+  /*
+   * 左对齐而不是右对齐：横滑时被裁掉的是尾部，而尾部是次要按钮
+   * （打开文件、清空）。右对齐会把最常用的「格式化」挤出视野。
+   */
+  justify-content: flex-start;
+  min-width: 0;
+  overflow-x: auto;
+  /* 隐藏滚动条但保留滑动 —— 桌面端那条横杠很碍眼 */
+  scrollbar-width: none;
+}
+.toolbar::-webkit-scrollbar {
+  display: none;
+}
+.toolbar .btn {
+  flex: 0 0 auto;
 }
 
 .toolbar-group {

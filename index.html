@@ -3,7 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>JSON / YAML Formatter — 格式化 / 校验 / 压缩 / 互转</title>
+    <title data-i18n="app.title">
+      JSON / YAML Formatter — 格式化 / 校验 / 压缩 / 互转
+    </title>
     <meta
       name="description"
       content="在线 JSON 与 YAML 格式化、校验、压缩、树形浏览与互相转换工具。"
@@ -17,19 +19,31 @@
       </div>
       <nav class="topbar-actions">
         <label class="field">
-          <span>缩进</span>
+          <span data-i18n="top.indent">缩进</span>
           <select id="indent-select">
-            <option value="2" selected>2 空格</option>
-            <option value="3">3 空格</option>
-            <option value="4">4 空格</option>
-            <option value="tab">Tab</option>
+            <option value="2" selected data-i18n="top.indent.2">2 空格</option>
+            <option value="3" data-i18n="top.indent.3">3 空格</option>
+            <option value="4" data-i18n="top.indent.4">4 空格</option>
+            <option value="tab" data-i18n="top.indent.tab">Tab</option>
           </select>
         </label>
-        <label class="switch" title="按字典序排序对象的键">
+        <label class="switch" data-i18n-title="top.sortKeys.title">
           <input type="checkbox" id="sort-keys" />
-          <span>排序键</span>
+          <span data-i18n="top.sortKeys">排序键</span>
         </label>
-        <button class="icon-btn" id="theme-toggle" title="切换主题">
+        <!-- 语言切换：按钮上显示的是「下一个」语言，点了就切到它 -->
+        <button
+          class="icon-btn lang-btn"
+          id="lang-toggle"
+          data-i18n-title="top.lang.title"
+        >
+          EN
+        </button>
+        <button
+          class="icon-btn"
+          id="theme-toggle"
+          data-i18n-title="top.theme.toDark"
+        >
           <span data-theme-icon>🌙</span>
         </button>
       </nav>
@@ -40,10 +54,20 @@
       所以改成一次看一个。宽屏隐藏（见 styles.css 的 media query）。
     -->
     <div class="pane-switch" id="pane-switch" role="tablist">
-      <button class="pane-switch-btn is-active" data-pane="input" role="tab">
+      <button
+        class="pane-switch-btn is-active"
+        data-pane="input"
+        role="tab"
+        data-i18n="pane.input"
+      >
         输入
       </button>
-      <button class="pane-switch-btn" data-pane="output" role="tab">
+      <button
+        class="pane-switch-btn"
+        data-pane="output"
+        role="tab"
+        data-i18n="pane.output"
+      >
         输出
       </button>
     </div>
@@ -53,10 +77,12 @@
       <section class="pane" id="pane-input">
         <div class="pane-head">
           <div class="pane-title">
-            <h2>输入</h2>
-            <label class="field" title="留空则按内容自动判断">
+            <h2 data-i18n="pane.input">输入</h2>
+            <label class="field" data-i18n-title="pane.format.title">
               <select id="input-format">
-                <option value="auto" selected>自动识别</option>
+                <option value="auto" selected data-i18n="pane.format.auto">
+                  自动识别
+                </option>
                 <option value="json">JSON</option>
                 <option value="yaml">YAML</option>
               </select>
@@ -66,23 +92,45 @@
             <button
               class="btn btn-primary"
               id="btn-format"
-              title="格式化 (Ctrl+Enter)"
+              data-i18n-title="btn.format.title"
+              data-i18n="btn.format"
             >
               格式化
             </button>
-            <button class="btn" id="btn-minify" title="压缩为一行">压缩</button>
-            <button class="btn" id="btn-validate" title="仅校验">校验</button>
+            <button
+              class="btn"
+              id="btn-minify"
+              data-i18n-title="btn.minify.title"
+              data-i18n="btn.minify"
+            >
+              压缩
+            </button>
+            <button
+              class="btn"
+              id="btn-validate"
+              data-i18n-title="btn.validate.title"
+              data-i18n="btn.validate"
+            >
+              校验
+            </button>
             <button
               class="btn"
               id="btn-repair"
-              title="尝试修复单引号、尾随逗号、注释等常见问题"
+              data-i18n-title="btn.repair.title"
+              data-i18n="btn.repair"
             >
               修复
             </button>
             <span class="toolbar-sep"></span>
-            <button class="btn" id="btn-sample">示例</button>
-            <button class="btn" id="btn-upload">打开文件</button>
-            <button class="btn btn-danger" id="btn-clear">清空</button>
+            <button class="btn" id="btn-sample" data-i18n="btn.sample">
+              示例
+            </button>
+            <button class="btn" id="btn-upload" data-i18n="btn.upload">
+              打开文件
+            </button>
+            <button class="btn btn-danger" id="btn-clear" data-i18n="btn.clear">
+              清空
+            </button>
             <input
               type="file"
               id="file-input"
@@ -103,9 +151,11 @@
             autocomplete="off"
             autocapitalize="off"
             wrap="off"
-            placeholder="在此粘贴 JSON 或 YAML，或拖拽 .json / .yaml 文件到这里…"
+            data-i18n-placeholder="editor.placeholder"
           ></textarea>
-          <div class="drop-hint" id="drop-hint">松开鼠标以载入文件</div>
+          <div class="drop-hint" id="drop-hint" data-i18n="editor.dropHint">
+            松开鼠标以载入文件
+          </div>
         </div>
 
         <div class="pane-foot">
@@ -125,10 +175,22 @@
       <section class="pane" id="pane-output">
         <div class="pane-head">
           <div class="tabs" role="tablist">
-            <button class="tab is-active" data-view="tree" role="tab">
+            <button
+              class="tab is-active"
+              data-view="tree"
+              role="tab"
+              data-i18n="tab.tree"
+            >
               树形视图
             </button>
-            <button class="tab" data-view="text" role="tab">文本</button>
+            <button
+              class="tab"
+              data-view="text"
+              role="tab"
+              data-i18n="tab.text"
+            >
+              文本
+            </button>
           </div>
           <div class="toolbar">
             <div
@@ -142,12 +204,18 @@
             </div>
             <span class="toolbar-sep"></span>
             <div class="toolbar-group" data-only-view="tree">
-              <button class="btn" id="btn-expand">全部展开</button>
-              <button class="btn" id="btn-collapse">全部折叠</button>
+              <button class="btn" id="btn-expand" data-i18n="btn.expand">
+                全部展开
+              </button>
+              <button class="btn" id="btn-collapse" data-i18n="btn.collapse">
+                全部折叠
+              </button>
             </div>
             <span class="toolbar-sep" data-only-view="tree"></span>
-            <button class="btn" id="btn-copy">复制</button>
-            <button class="btn" id="btn-download">下载</button>
+            <button class="btn" id="btn-copy" data-i18n="btn.copy">复制</button>
+            <button class="btn" id="btn-download" data-i18n="btn.download">
+              下载
+            </button>
           </div>
         </div>
 
@@ -155,12 +223,24 @@
           <input
             type="search"
             id="tree-search"
-            placeholder="搜索键或值…"
+            data-i18n-placeholder="search.placeholder"
             autocomplete="off"
           />
           <span class="search-count" id="search-count"></span>
-          <button class="icon-btn" id="search-prev" title="上一个">↑</button>
-          <button class="icon-btn" id="search-next" title="下一个">↓</button>
+          <button
+            class="icon-btn"
+            id="search-prev"
+            data-i18n-title="search.prev"
+          >
+            ↑
+          </button>
+          <button
+            class="icon-btn"
+            id="search-next"
+            data-i18n-title="search.next"
+          >
+            ↓
+          </button>
         </div>
 
         <div class="output" id="output">
@@ -174,12 +254,16 @@
             id="view-text"
           ><div class="text-sizer" id="text-sizer"></div><code id="output-code"></code></pre>
           <div class="placeholder" id="placeholder">
-            <p><strong>格式化后的结果会显示在这里。</strong></p>
             <p>
-              粘贴 JSON 或 YAML 后按
-              <kbd>Ctrl</kbd>+<kbd>Enter</kbd>，或点击「格式化」。
+              <strong data-i18n="placeholder.title"
+                >格式化后的结果会显示在这里。</strong
+              >
             </p>
-            <p>输出格式可在右上角切换，两种格式可以互相转换。</p>
+            <!-- hint 里含 <kbd> 标签，所以走 data-i18n-html 由 JS 插入 -->
+            <p data-i18n-html="placeholder.hint"></p>
+            <p data-i18n="placeholder.convert">
+              输出格式可在右上角切换，两种格式可以互相转换。
+            </p>
           </div>
         </div>
 
@@ -191,9 +275,21 @@
 
     <!-- ── 状态栏 ─────────────────────────────────────────── -->
     <footer class="statusbar" id="statusbar" data-state="idle">
-      <span class="status-badge" id="status-badge">就绪</span>
-      <span class="status-message" id="status-message">等待输入</span>
-      <button class="status-jump" id="status-jump" hidden>
+      <span class="status-badge" id="status-badge" data-i18n="badge.idle"
+        >就绪</span
+      >
+      <span
+        class="status-message"
+        id="status-message"
+        data-i18n="status.waiting"
+        >等待输入</span
+      >
+      <button
+        class="status-jump"
+        id="status-jump"
+        hidden
+        data-i18n="status.jump"
+      >
         跳转到出错位置
       </button>
     </footer>

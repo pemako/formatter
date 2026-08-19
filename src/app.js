@@ -8,6 +8,7 @@ import { parse, JsonError } from './lib/parser.js'
 import { serialize, stats } from './lib/formatter.js'
 import { TreeView } from './lib/tree.js'
 import * as Yaml from './lib/yaml.js'
+import { t, getLang, setLang, nextLang, LANGS } from './lib/i18n.js'
 import './styles.css'
 
 const $ = (id) => document.getElementById(id)
@@ -15,6 +16,7 @@ const $ = (id) => document.getElementById(id)
 const dom = {
   workspace: document.querySelector('.workspace'),
   paneSwitch: $('pane-switch'),
+  langToggle: $('lang-toggle'),
   input: $('input'),
   gutter: $('gutter'),
   gutterRows: $('gutter-rows'),
@@ -41,6 +43,64 @@ const dom = {
   placeholder: $('placeholder'),
 }
 
+/* ══ 多语言 ═════════════════════════════════════════ */
+
+/**
+ * 把词条填进带 data-i18n* 标记的元素。
+ *
+ * 三种标记：
+ *   data-i18n           元素文本
+ *   data-i18n-title     title 属性（悬停提示）
+ *   data-i18n-placeholder  输入框占位符
+ *   data-i18n-html      需要插标签的文案（比如带 <kbd> 的快捷键提示）
+ */
+function applyI18n() {
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    el.textContent = t(el.dataset.i18n)
+  })
+  document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+    el.title = t(el.dataset.i18nTitle)
+  })
+  document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+    el.placeholder = t(el.dataset.i18nPlaceholder)
+  })
+  document.querySelectorAll('[data-i18n-html]').forEach((el) => {
+    el.innerHTML = t(el.dataset.i18nHtml, {
+      key: '<kbd>Ctrl</kbd>+<kbd>Enter</kbd>',
+    })
+  })
+
+  document.documentElement.lang = getLang()
+  syncThemeIcon() // 主题按钮的 title 跟着语言变
+  syncLangLabel()
+}
+
+/** 语言按钮上显示的是「下一个」语言，点了就切到它。 */
+function syncLangLabel() {
+  const next = LANGS.find((l) => l.code === nextLang())
+  dom.langToggle.textContent = next.label
+  dom.langToggle.title = t('top.lang.title')
+}
+
+/**
+ * 切换语言。除了静态文本，还要把已经显示在屏幕上的动态内容重画一遍 ——
+ * 状态栏、统计、搜索计数都是运行时拼出来的，不重画就会中英混杂。
+ */
+function switchLang() {
+  setLang(nextLang())
+  applyI18n()
+
+  updateInputStats()
+  updateOutputStats()
+  updateSearchLabel()
+  // 状态栏：重跑一次当前状态对应的文案。没内容时回到「就绪」
+  if (!dom.input.value.trim()) {
+    setStatus('idle', t('badge.idle'), t('status.waiting'))
+  } else if (state.node) {
+    reportSuccess([], 'format')
+  }
+}
+
 const STORAGE_KEY = 'json-formatter-prefs'
 
 const state = {
@@ -54,7 +114,7 @@ const state = {
 }
 
 const tree = new TreeView(dom.viewTree, {
-  onCopyPath: (path) => copyText(path, `已复制路径 ${path}`),
+  onCopyPath: (path) => copyText(path, t('toast.copiedPath', { path })),
 })
 
 /**
@@ -300,7 +360,7 @@ async function withBusy(job, label, opts) {
   }
 
   setBusy(true)
-  setStatus('busy', '处理中', label)
+  setStatus('busy', t('badge.busy'), label)
   await nextFrame()
   try {
     job()
@@ -388,7 +448,11 @@ function updateInputStats() {
     return
   }
   const lines = text.split('\n').length
-  dom.inputStats.textContent = `${lines} 行 · ${text.length} 字符 · ${formatBytes(byteLength(text))}`
+  dom.inputStats.textContent = t('stats.input', {
+    lines,
+    chars: text.length,
+    size: formatBytes(byteLength(text)),
+  })
 }
 
 function updateOutputStats() {
@@ -398,10 +462,17 @@ function updateOutputStats() {
   }
   const s = stats(state.node)
   const size = byteLength(state.formatted)
-  dom.outputStats.textContent =
-    `${formatBytes(size)} · 深度 ${s.depth} · ` +
-    `对象 ${s.objects} · 数组 ${s.arrays} · 键 ${s.keys} · ` +
-    `字符串 ${s.strings} · 数字 ${s.numbers} · 布尔 ${s.booleans} · null ${s.nulls}`
+  dom.outputStats.textContent = t('stats.output', {
+    size: formatBytes(size),
+    depth: s.depth,
+    objects: s.objects,
+    arrays: s.arrays,
+    keys: s.keys,
+    strings: s.strings,
+    numbers: s.numbers,
+    booleans: s.booleans,
+    nulls: s.nulls,
+  })
 }
 
 /* ══ 行号 ═══════════════════════════════════════════ */
@@ -566,7 +637,7 @@ function parseInput(lenient) {
     clearText()
     updateOutputStats()
     renderGutter()
-    setStatus('idle', '就绪', '等待输入')
+    setStatus('idle', t('badge.idle'), t('status.waiting'))
     return null
   }
 
@@ -602,8 +673,13 @@ function parseInput(lenient) {
     renderGutter()
     setStatus(
       'error',
-      '无效',
-      `${formatLabel(inFormat)} 第 ${err.line} 行 第 ${err.column} 列：${err.message}`,
+      t('badge.invalid'),
+      t('status.error', {
+        format: formatLabel(inFormat),
+        line: err.line,
+        column: err.column,
+        message: err.message,
+      }),
       err.index,
     )
     return null
@@ -636,15 +712,20 @@ function reportSuccess(warnings, verb) {
 
   if (warnings && warnings.length) {
     const first = warnings[0]
-    const more = warnings.length > 1 ? `（共 ${warnings.length} 处）` : ''
+    const more =
+      warnings.length > 1 ? t('status.warnMore', { n: warnings.length }) : ''
     setStatus(
       'warn',
-      '有警告',
-      `第 ${first.line} 行：${first.message}${more}`,
+      t('badge.warn'),
+      t('status.warnFirst', { line: first.line, message: first.message, more }),
       first.index,
     )
   } else {
-    setStatus('ok', '有效', `${verb}成功，${conv} 语法正确`)
+    setStatus(
+      'ok',
+      t('badge.valid'),
+      t('status.ok', { verb: t(`verb.${verb}`), conv }),
+    )
   }
 }
 
@@ -657,10 +738,10 @@ function doFormat() {
     if (!result) return
     state.node = result.value
     renderOutput()
-    reportSuccess(result.warnings, '格式化')
+    reportSuccess(result.warnings, 'format')
     // 手机上点完格式化要能看到结果，否则还停在输入面板上
     if (isNarrow()) switchPane('output')
-  }, '正在解析并格式化…')
+  }, t('busy.parse'))
 }
 
 function doMinify() {
@@ -686,11 +767,15 @@ function doMinify() {
       before > 0 ? Math.max(0, Math.round((1 - after / before) * 100)) : 0
     setStatus(
       'ok',
-      '已压缩',
-      `${formatBytes(before)} → ${formatBytes(after)}，减少 ${saved}%`,
+      t('badge.minified'),
+      t('status.minified', {
+        before: formatBytes(before),
+        after: formatBytes(after),
+        percent: saved,
+      }),
     )
     if (isNarrow()) switchPane('output')
-  }, '正在压缩…')
+  }, t('busy.minify'))
 }
 
 function doValidate() {
@@ -701,17 +786,22 @@ function doValidate() {
     renderOutput()
 
     if (result.warnings.length) {
-      reportSuccess(result.warnings, '校验')
+      reportSuccess(result.warnings, 'validate')
     } else {
       const s = stats(state.node)
       setStatus(
         'ok',
-        '有效',
-        `${formatLabel(state.inFormat)} 语法正确 · 深度 ${s.depth} · ` +
-          `${s.objects} 个对象 · ${s.arrays} 个数组 · ${s.keys} 个键`,
+        t('badge.valid'),
+        t('status.validOk', {
+          format: formatLabel(state.inFormat),
+          depth: s.depth,
+          objects: s.objects,
+          arrays: s.arrays,
+          keys: s.keys,
+        }),
       )
     }
-  }, '正在校验…')
+  }, t('busy.validate'))
 }
 
 /**
@@ -722,7 +812,7 @@ function doValidate() {
 function doRepair() {
   const before = dom.input.value
   if (!before.trim()) {
-    toast('没有内容可修复')
+    toast(t('toast.nothingToRepair'))
     return
   }
 
@@ -742,8 +832,13 @@ function doRepair() {
     renderGutter()
     setStatus(
       'error',
-      '无法修复',
-      `${formatLabel(inFormat)} 第 ${err.line} 行 第 ${err.column} 列：${err.message}`,
+      t('badge.cantRepair'),
+      t('status.error', {
+        format: formatLabel(inFormat),
+        line: err.line,
+        column: err.column,
+        message: err.message,
+      }),
       err.index,
     )
     return
@@ -765,16 +860,18 @@ function doRepair() {
   if (result.warnings.length) {
     setStatus(
       'ok',
-      '已修复',
+      t('badge.repaired'),
       `修复了 ${result.warnings.length} 处问题：${result.warnings
         .map((w) => w.message)
         .slice(0, 3)
         .join('；')}`,
     )
-    toast(`已修复 ${result.warnings.length} 处问题`)
+    toast(t('toast.repairedN', { n: result.warnings.length }))
   } else {
-    setStatus('ok', '有效', '未发现需要修复的问题')
-    toast(inFormat === 'yaml' ? '已重新排版' : '无需修复')
+    setStatus('ok', t('badge.valid'), t('status.noRepairNeeded'))
+    toast(
+      inFormat === 'yaml' ? t('toast.reformatted') : t('toast.noRepairNeeded'),
+    )
   }
 }
 
@@ -803,7 +900,7 @@ function switchView(view) {
         state.formatted = emit(state.node)
         paintText(state.node, state.formatted)
         restoreStatus(prev)
-      }, '正在排版…')
+      }, t('busy.layout'))
       rendered.text = renderKey()
     } else if (view === 'tree' && rendered.tree !== state.node) {
       tree.render(state.node)
@@ -856,8 +953,8 @@ function runSearch() {
   }
   const count = tree.search(query)
   dom.searchCount.textContent = count
-    ? `${count}${tree.truncated ? '+' : ''} 个结果`
-    : '无结果'
+    ? t('search.count', { n: `${count}${tree.truncated ? '+' : ''}` })
+    : t('search.none')
   if (count) tree.step(1)
   updateSearchLabel()
 }
@@ -894,7 +991,7 @@ function fallbackCopy(text, okMessage) {
     ok = false
   }
   ta.remove()
-  toast(ok ? okMessage : '复制失败，请手动选择文本')
+  toast(ok ? okMessage : t('toast.copyFailed'))
 }
 
 function loadFile(file) {
@@ -902,7 +999,14 @@ function loadFile(file) {
 
   const MAX = 25 * 1024 * 1024
   if (file.size > MAX) {
-    setStatus('error', '文件过大', `${formatBytes(file.size)} 超过 25 MB 上限`)
+    setStatus(
+      'error',
+      t('badge.tooLarge'),
+      t('status.tooLarge', {
+        size: formatBytes(file.size),
+        limit: formatBytes(MAX),
+      }),
+    )
     return
   }
 
@@ -913,8 +1017,8 @@ function loadFile(file) {
     setBusy(true)
     setStatus(
       'busy',
-      '读取中',
-      `正在读取 ${file.name}（${formatBytes(file.size)}）…`,
+      t('badge.reading'),
+      t('status.reading', { name: file.name, size: formatBytes(file.size) }),
     )
   }
 
@@ -925,17 +1029,25 @@ function loadFile(file) {
     updateInputStats()
 
     if (big) {
-      setStatus('busy', '处理中', `正在解析 ${file.name}…`)
+      setStatus(
+        'busy',
+        t('badge.busy'),
+        t('status.parsing', { name: file.name }),
+      )
       await nextFrame() // 让「处理中」先画出来
     }
     setBusy(false) // doFormat 内部会按需再开一次
 
     await doFormat()
-    toast(`已载入 ${file.name}`)
+    toast(t('toast.loaded', { name: file.name }))
   }
   reader.onerror = () => {
     setBusy(false)
-    setStatus('error', '读取失败', `无法读取 ${file.name}`)
+    setStatus(
+      'error',
+      t('badge.readFailed'),
+      t('status.readFailed', { name: file.name }),
+    )
   }
   reader.readAsText(file)
 }
@@ -1002,7 +1114,9 @@ function initSplitter() {
 function syncThemeIcon() {
   const dark = document.documentElement.dataset.theme === 'dark'
   document.querySelector('[data-theme-icon]').textContent = dark ? '☀️' : '🌙'
-  $('theme-toggle').title = dark ? '切换到亮色主题' : '切换到暗色主题'
+  $('theme-toggle').title = dark
+    ? t('top.theme.toLight')
+    : t('top.theme.toDark')
 }
 
 /* ══ 示例数据 ═══════════════════════════════════════ */
@@ -1057,15 +1171,15 @@ dom.fileInput.addEventListener('change', (event) => {
 
 $('btn-copy').addEventListener('click', () => {
   if (!state.formatted) {
-    toast('没有可复制的内容')
+    toast(t('toast.nothingToCopy'))
     return
   }
-  copyText(state.formatted, '已复制到剪贴板')
+  copyText(state.formatted, t('toast.copied'))
 })
 
 $('btn-download').addEventListener('click', () => {
   if (!state.formatted) {
-    toast('没有可下载的内容')
+    toast(t('toast.nothingToDownload'))
     return
   }
   const ext = fileExt()
@@ -1078,7 +1192,7 @@ $('btn-download').addEventListener('click', () => {
   a.download = name
   a.click()
   URL.revokeObjectURL(url)
-  toast(`已开始下载 ${name}`)
+  toast(t('toast.downloading', { name }))
 })
 
 /**
@@ -1088,7 +1202,7 @@ $('btn-download').addEventListener('click', () => {
  */
 $('btn-expand').addEventListener('click', () => {
   if (!state.node) {
-    toast('没有内容可展开')
+    toast(t('toast.nothingToExpand'))
     return
   }
 
@@ -1099,16 +1213,16 @@ $('btn-expand').addEventListener('click', () => {
       if (truncated) {
         setStatus(
           'warn',
-          '已部分展开',
-          `内容过大，只展开了前 ${expanded} 个分支；用搜索或手动点开可以看其余部分`,
+          t('badge.partialExpand'),
+          t('status.partialExpand', { n: expanded }),
         )
-        toast('内容过大，已部分展开')
+        toast(t('toast.partialExpand'))
       } else {
         restoreStatus(prev)
-        toast(`已展开 ${expanded} 个分支`)
+        toast(t('toast.expanded', { n: expanded }))
       }
     },
-    '正在展开…',
+    t('busy.expand'),
     { force: true },
   )
 })
@@ -1121,7 +1235,7 @@ $('btn-collapse').addEventListener('click', () => {
       tree.collapseAll()
       restoreStatus(prev)
     },
-    '正在折叠…',
+    t('busy.collapse'),
     { force: true },
   )
 })
@@ -1154,12 +1268,18 @@ function setOutFormat(format, opts) {
       // withBusy 把状态栏改成了「处理中」，这里要还原成结果说明
       setStatus(
         'ok',
-        '有效',
-        from === to ? `输出为 ${to}` : `已转换为 ${to}（输入是 ${from}）`,
+        t('badge.valid'),
+        from === to
+          ? t('status.outAs', { to })
+          : t('status.converted', { to, from }),
       )
-      toast(from === to ? `输出为 ${to}` : `已转换为 ${to}（输入是 ${from}）`)
+      toast(
+        from === to
+          ? t('toast.outAs', { to })
+          : t('toast.converted', { to, from }),
+      )
     },
-    `正在转换为 ${formatLabel(format)}…`,
+    t('busy.convert', { to: formatLabel(format) }),
   )
 }
 
@@ -1183,6 +1303,8 @@ dom.sortKeys.addEventListener('change', () => {
   renderOutput()
   savePrefs()
 })
+
+dom.langToggle.addEventListener('click', switchLang)
 
 $('theme-toggle').addEventListener('click', () => {
   const root = document.documentElement
@@ -1299,6 +1421,8 @@ document.addEventListener('keydown', (event) => {
 
 /* ══ 启动 ═══════════════════════════════════════════ */
 
+// 先铺语言，再读偏好 —— loadPrefs 里 syncThemeIcon 要用到词条
+applyI18n()
 loadPrefs()
 if (state.paneRatio === undefined) applyRatio(0.5)
 initSplitter()

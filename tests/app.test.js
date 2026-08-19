@@ -16,6 +16,10 @@ import * as YamlFormat from '../src/lib/yaml.js'
 const ROOT = path.resolve(__dirname, '..')
 
 beforeAll(async () => {
+  // 显式锁定中文：否则语言取决于宿主的 navigator.language（jsdom 是 en-US），
+  // 断言会随环境变化。要测英文文案就单独写用例调 setLang。
+  localStorage.setItem('formatter-lang', 'zh-CN')
+
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')
   const bodyMatch = /<body>([\s\S]*)<\/body>/.exec(html)
   document.body.innerHTML = bodyMatch[1].replace(
@@ -676,6 +680,81 @@ test('宽屏下格式化不会切走面板', async () => {
     'input',
     '宽屏格式化后不该切换面板',
   )
+})
+
+/* ══ 多语言 ═══════════════════════════════════════════ */
+
+test('语言按钮显示的是「下一个」语言', () => {
+  // 当前是中文（beforeAll 锁定的），所以按钮上该是 EN
+  eq($('lang-toggle').textContent.trim(), 'EN')
+})
+
+test('切换语言后界面文本跟着变', () => {
+  const btn = $('lang-toggle')
+  const formatBtn = $('btn-format')
+  eq(formatBtn.textContent.trim(), '格式化')
+
+  btn.dispatchEvent(new Event('click', { bubbles: true }))
+  eq(formatBtn.textContent.trim(), 'Format', '按钮文字该变英文')
+  eq($('btn-minify').textContent.trim(), 'Minify')
+  eq($('btn-validate').textContent.trim(), 'Validate')
+  eq($('btn-repair').textContent.trim(), 'Repair')
+  eq(document.documentElement.lang, 'en', 'html lang 该同步')
+  eq(btn.textContent.trim(), '中文', '按钮该显示切回中文')
+
+  // 切回来
+  btn.dispatchEvent(new Event('click', { bubbles: true }))
+  eq(formatBtn.textContent.trim(), '格式化')
+  eq(document.documentElement.lang, 'zh-CN')
+})
+
+test('切换语言会重画已显示的动态文本', () => {
+  // 状态栏、统计这些是运行时拼的，不重画就会中英混杂
+  setInput('{"a":1}')
+  setSelect('input-format', 'json')
+  click('btn-format')
+
+  const zhStats = $('input-stats').textContent
+  ok(zhStats.includes('行'), `中文统计该含「行」：${zhStats}`)
+
+  $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
+  const enStats = $('input-stats').textContent
+  ok(enStats.includes('lines'), `英文统计该含 lines：${enStats}`)
+  ok(!enStats.includes('行'), `不该残留中文：${enStats}`)
+
+  $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
+})
+
+test('占位符与 title 也会翻译', () => {
+  $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
+  ok(
+    $('input').placeholder.includes('Paste'),
+    `占位符该变英文：${$('input').placeholder}`,
+  )
+  ok(
+    $('btn-format').title.includes('Format'),
+    `title 该变英文：${$('btn-format').title}`,
+  )
+  $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
+})
+
+test('手机端面板切换条也翻译', () => {
+  const inBtn = document.querySelector('.pane-switch-btn[data-pane="input"]')
+  const outBtn = document.querySelector('.pane-switch-btn[data-pane="output"]')
+  eq(inBtn.textContent.trim(), '输入')
+  eq(outBtn.textContent.trim(), '输出')
+
+  $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
+  eq(inBtn.textContent.trim(), 'Input')
+  eq(outBtn.textContent.trim(), 'Output')
+  $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
+})
+
+test('语言选择会持久化', () => {
+  $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
+  eq(localStorage.getItem('formatter-lang'), 'en')
+  $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
+  eq(localStorage.getItem('formatter-lang'), 'zh-CN')
 })
 
 /* ══ 12. 空输入与边界 ════════════════════════════════ */
