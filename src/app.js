@@ -680,7 +680,9 @@ let textScrollPending = false
 dom.output.addEventListener(
   'scroll',
   () => {
+    // 分栏走自然文档流，没有虚拟窗口要重绘
     if (state.view !== 'text' || textScrollPending) return
+    if (dom.outputCode.classList.contains('is-split')) return
     textScrollPending = true
     raf(() => {
       textScrollPending = false
@@ -1123,6 +1125,16 @@ let diffTextJumps = []
  * diff 也不卡。区别只有两点 —— 每行外面包了块级元素好整行上色，因此拼接
  * 时不能再插换行（见 textLines.sep）。
  */
+/**
+ * 分栏时一次渲染多少行的上限。
+ *
+ * 分栏放弃了虚拟滚动（见 paintDiffSplit 的说明），所以行数要有个上限。
+ * 实测每行 11 个元素，3000 行注入加布局约 70ms、6000 行约 140ms ——
+ * 比整份语法高亮那种量级（每 MB 14 万个元素）轻得多。取 4000 行，
+ * 超了就如实告知，用「只看差异」把范围收窄。
+ */
+const SPLIT_ROW_LIMIT = 4000
+
 function paintDiffText() {
   if (!lastDiff) return
 
@@ -1154,27 +1166,54 @@ function paintDiffText() {
     jumps = u.jumps.map((line) => (at.has(line) ? at.get(line) : -1))
   }
 
+  diffTextJumps = jumps
+  dom.outputCode.classList.toggle('is-split', split)
+
+  if (split) {
+    paintDiffSplit(plain, html)
+    return
+  }
+
   textLines.plain = plain
   textLines.html = html
   textLines.sep = '' // 每行已是块级元素，再插换行会多出空行
-  diffTextJumps = jumps
-
-  /*
-   * 分栏时把列宽写成 CSS 变量。等宽字体下 1ch 就是一个字符，所以按最长那行
-   * 的字符数定宽最准；两列同宽才能对齐。比面板宽就让容器横向滚动 ——
-   * 格子里不能换行，换行会让行高不齐，虚拟滚动立刻错位。
-   */
-  dom.outputCode.classList.toggle('is-split', split)
-  if (split) {
-    // +3 给行首标记与列间的分隔线留位置
-    dom.outputCode.style.setProperty('--diff-col', `${u.width + 3}ch`)
-  } else {
-    dom.outputCode.style.removeProperty('--diff-col')
-  }
 
   dom.textSizer.style.height = `${plain.length * textRowHeight() + 20}px`
   textFirst = -1
   paintTextRows(true)
+}
+
+/**
+ * 分栏渲染：一次全部铺出来，走自然文档流。
+ *
+ * 为什么这里不做虚拟滚动 —— 分栏最想解决的是「两列各占一半、不用横滑」，
+ * 而要做到这点，超出列宽的长行就必须折行；一折行行高就不再一致，而虚拟滚动
+ * 恰恰依赖行高一致来算位置。两者只能取一个。
+ *
+ * 取折行，是因为另一个选择是把长行裁掉 —— 那会把差异本身藏起来（长 URL 的
+ * 区别往往就在中段）。代价是行数要设上限，见 SPLIT_ROW_LIMIT；分栏的行结构
+ * 很简单，所以这个上限可以给得比较宽。
+ */
+function paintDiffSplit(plain, html) {
+  // 自然流：清掉虚拟滚动那套记账，免得切回统一视图时读到过期状态
+  textLines.plain = plain
+  textLines.html = html
+  textLines.sep = ''
+  textFirst = -1
+  dom.textSizer.style.height = ''
+  dom.outputCode.style.transform = ''
+
+  const over = html.length - SPLIT_ROW_LIMIT
+  const shown = over > 0 ? html.slice(0, SPLIT_ROW_LIMIT) : html
+  dom.outputCode.innerHTML = shown.join('')
+
+  if (over > 0) {
+    // 如实告知截断，而不是让人以为后面没内容了
+    const note = document.createElement('span')
+    note.className = 'dl dl-fold'
+    note.textContent = t('diff.splitTruncated', { n: over })
+    dom.outputCode.appendChild(note)
+  }
 }
 
 /** 对比模式下可复制/下载的文本：统一 diff 的纯文本形式。 */
@@ -1208,14 +1247,24 @@ function stepDiff(delta) {
     const line = diffTextJumps[diffCursor]
     // 被「只看差异」折叠掉的目标（理论上不会有，差异行一定保留）
     if (line >= 0) {
-      const lh = textRowHeight()
-      // 让目标行大致居中，滚动后由 scroll 事件触发重绘
-      dom.output.scrollTop = Math.max(
-        0,
-        line * lh - dom.output.clientHeight / 2,
-      )
-      paintTextRows(true)
-      highlightDiffLine(line)
+      if (dom.outputCode.classList.contains('is-split')) {
+        // 分栏折行后行高不一致，算不出像素位置，直接让那个元素滚进视野
+        const rows = dom.outputCode.querySelectorAll(':scope > .dl')
+        const el = rows[line]
+        if (el) {
+          el.scrollIntoView({ block: 'center' })
+          markCurrentRow(el)
+        }
+      } else {
+        const lh = textRowHeight()
+        // 让目标行大致居中，滚动后由 scroll 事件触发重绘
+        dom.output.scrollTop = Math.max(
+          0,
+          line * lh - dom.output.clientHeight / 2,
+        )
+        paintTextRows(true)
+        highlightDiffLine(line)
+      }
     }
   } else {
     tree.stepDiff(delta)
@@ -1228,15 +1277,18 @@ function stepDiff(delta) {
   })
 }
 
-/** 给文本视图里当前跳到的那一行加个标记。 */
-function highlightDiffLine(line) {
+/** 标记当前跳到的那一行，并清掉上一次的。 */
+function markCurrentRow(el) {
   dom.outputCode
     .querySelectorAll('.dl.is-current')
-    .forEach((el) => el.classList.remove('is-current'))
-  // 只渲染了视口那几十行，所以按相对下标取
-  const rows = dom.outputCode.querySelectorAll(':scope > .dl')
-  const el = rows[line - textFirst]
+    .forEach((n) => n.classList.remove('is-current'))
   if (el) el.classList.add('is-current')
+}
+
+/** 统一视图里给当前行加标记。虚拟滚动只渲染视口那几十行，所以按相对下标取。 */
+function highlightDiffLine(line) {
+  const rows = dom.outputCode.querySelectorAll(':scope > .dl')
+  markCurrentRow(rows[line - textFirst])
 }
 
 /**

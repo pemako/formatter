@@ -1272,7 +1272,35 @@ test('开启分栏后每行是两个格子', () => {
     eq(r.querySelectorAll('.dc').length, 2, '每行两个格子')
   }
   ok($('output-code').classList.contains('is-split'), '容器应带 is-split')
-  ok($('output-code').style.getPropertyValue('--diff-col'), '应设置列宽变量')
+  setSwitch('diff-split', false)
+})
+
+test('分栏走自然流：不设撑高块、不设位移', () => {
+  // 分栏为了让长行折行而放弃了虚拟滚动，那套记账要清干净，
+  // 否则切回统一视图会读到过期的高度与位移
+  runDiff('{"a":1}', '{"a":2}')
+  clickDiffTab('text')
+  setSwitch('diff-split', true)
+  eq($('text-sizer').style.height, '', '分栏不该设撑高块的高度')
+  eq($('output-code').style.transform, '', '分栏不该有位移')
+  setSwitch('diff-split', false)
+  ok($('text-sizer').style.height !== '', '切回统一视图应重新撑高')
+})
+
+test('分栏行数超上限时如实告知，而不是静默截断', () => {
+  const mk = (shift) =>
+    JSON.stringify(
+      Object.fromEntries(
+        Array.from({ length: 4200 }, (_, i) => [`k${i}`, i + shift]),
+      ),
+    )
+  runDiff(mk(0), mk(1))
+  clickDiffTab('text')
+  setSwitch('diff-split', true)
+
+  const note = $('output-code').querySelector('.dl-fold')
+  ok(note, '应有一条说明未显示完的提示')
+  ok(/\d/.test(note.textContent), `提示里应写明还有多少行：${note.textContent}`)
   setSwitch('diff-split', false)
 })
 

@@ -1130,31 +1130,54 @@ body[data-mode='diff'] #pane-input {
  * 列宽由 JS 按最长那行的字符数写成 --diff-col（等宽字体下 1ch 就是一个
  * 字符，所以准确）；两列同宽才对得齐。
  */
+/*
+ * 分栏时每行是一个块级元素，里面横排两个格子，各占面板一半。
+ *
+ * 这里不按「最长那行」去撑列宽 —— 那样一条长 URL 就能把两列一起顶到面板
+ * 之外，短行旁边空出一大片，还得一直左右滑。改成各占一半、超出的折行：
+ * 两列永远都在视野里，长行也不会被裁掉（长 URL 的区别常在中段，裁掉等于
+ * 把差异藏起来）。
+ *
+ * 代价是折行后行高不再一致，所以分栏放弃了虚拟滚动、走自然文档流，
+ * 行数另有上限 —— 见 app.js 的 SPLIT_ROW_LIMIT。
+ */
 #output-code.is-split {
-  /* 让格子的 min-width 把容器顶开；比面板宽时由 .output 横向滚动 */
-  min-width: 100%;
+  /* 自然流：不能再绝对定位，否则撑不起滚动容器的高度 */
+  position: static;
+  min-width: 0;
+  transform: none;
 }
+
+/* 分栏时撑高块用不上 —— paintDiffSplit 会把它的 height 清掉，
+   于是它自然塌成 0，不需要额外的 display:none 规则 */
 
 .dr {
   display: flex;
   align-items: stretch;
 }
 
-/*
- * 两列等宽：flex-basis 与 min-width 都取 --diff-col。
- * 面板比内容宽时两列平分多出来的空间（不会右边空一块），
- * 内容比面板宽时 min-width 顶住不塌，容器横向滚动。
- */
 .dc {
-  flex: 1 1 var(--diff-col, 50ch);
-  min-width: var(--diff-col, 50ch);
-  white-space: pre;
-  overflow: hidden;
+  flex: 1 1 50%;
+  min-width: 0;
+  /* 折行；长 token（URL、base64）没有空格可断，所以允许任意位置断开 */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  /*
+   * 悬挂缩进：首行照旧顶格（含行首标记），折下来的部分退到内容起点之后，
+   * 这样一眼能看出「这是上一行的续行」而不是新的一行。
+   */
+  padding-left: 2.6ch;
+  text-indent: -2.6ch;
 }
 
-/* 列间分隔线画在右列左边，不占额外的行 */
+/*
+ * 列间分隔线画在右列左边，不占额外的行。
+ * padding-left 必须把悬挂缩进那份算进去 —— 只写 6px 会覆盖掉 .dc 的
+ * 2.6ch，而 text-indent 仍是 -2.6ch，于是右列首行会甩到左列里去。
+ */
 .dr > .dc + .dc {
   border-left: 1px solid var(--border-strong);
+  padding-left: calc(2.6ch + 6px);
 }
 
 .dc-add {

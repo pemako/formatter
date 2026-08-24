@@ -741,13 +741,11 @@ describe('sideBySide：分栏 diff', () => {
     eq(unified(r.tree).jumps.length, r.summary.total)
   })
 
-  test('width 是单列最长多少个字符', () => {
-    const s = sbs('{"a":1}', '{"a":1}')
-    const longest = Math.max(
-      ...s.plain.map((l) => cols(l)[0].replace(/^[-+~]\s*/, '').length),
-    )
-    ok(s.width >= longest, `width ${s.width} 应不小于最长行 ${longest}`)
-    ok(s.width > 0)
+  test('不再对外给列宽 —— 渲染时两列各占面板一半，与最长行无关', () => {
+    // 曾经按最长那行撑列宽，结果一条长 URL 就把两列顶到面板之外，
+    // 短行旁边空出一大片还得一直横滑。现在列宽交给 CSS，这里不该再有 width。
+    const s = sbs('{"a":"' + 'x'.repeat(200) + '"}', '{"a":"y"}')
+    eq(s.width, undefined, 'sideBySide 不该再返回 width')
   })
 
   test('纯文本两列按列宽对齐', () => {

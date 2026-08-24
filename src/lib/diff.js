@@ -708,11 +708,9 @@ export function unified(tree, opts) {
  *
  * 相比统一视图，值变化从两行压成一行，左旧右新，改了什么一眼就看得出。
  *
- * @returns {{plain: string[], html: string[], marks: string[], jumps: number[],
- *   width: number}}
+ * @returns {{plain: string[], html: string[], marks: string[], jumps: number[]}}
  *   plain 是「左 | 右」的纯文本形式，供复制。
  *   marks 取两侧里更「重」的那个，供「只看差异」过滤。
- *   width 是单列最宽多少个字符，调用方据此定列宽（等宽字体下 1ch 准确）。
  */
 export function sideBySide(tree, opts) {
   const html = []
@@ -720,7 +718,7 @@ export function sideBySide(tree, opts) {
   const jumps = []
   // 纯文本要按列宽对齐，而列宽要走完一遍才知道，所以先分开存
   const cols = []
-  let width = 0
+  let width = 0 // 纯文本对齐用；渲染时列宽由 CSS 各占一半，与它无关
 
   const cell = (mark, ln) => {
     if (!ln) {
@@ -778,7 +776,7 @@ export function sideBySide(tree, opts) {
   const pad = width + 2
   const plain = cols.map(([l, r]) => `${l.padEnd(pad)} | ${r}`.trimEnd())
 
-  return { plain, html, marks, jumps, width }
+  return { plain, html, marks, jumps }
 }
 
 /**
