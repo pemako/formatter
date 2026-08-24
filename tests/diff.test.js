@@ -10,7 +10,13 @@ import { describe } from 'vitest'
 import { test, eq, ok } from './helpers.js'
 import { parse } from '../src/lib/parser.js'
 import { parse as parseYaml } from '../src/lib/yaml.js'
-import { diff, identical, unified, diffOnlyRows } from '../src/lib/diff.js'
+import {
+  diff,
+  identical,
+  unified,
+  sideBySide,
+  diffOnlyRows,
+} from '../src/lib/diff.js'
 
 const p = (s) => parse(s).value
 const y = (s) => parseYaml(s).value
@@ -636,6 +642,156 @@ describe('unified：逗号按各自那一侧算', () => {
     eq(
       text('{"o":{"x":1,"y":2}}', '{}'),
       '  {\n-   "o": {\n-     "x": 1,\n-     "y": 2\n-   }\n  }',
+    )
+  })
+})
+
+describe('sideBySide：分栏 diff', () => {
+  const sbs = (a, b) => sideBySide(diff(p(a), p(b)).tree)
+  /** 把某一行拆成 [左, 右] 两列（纯文本形式用 | 分隔）。 */
+  const cols = (line) => line.split(' | ').map((c) => c.trim())
+
+  test('四份数组等长', () => {
+    const s = sbs('{"a":1,"b":2}', '{"a":9,"c":3}')
+    eq(s.html.length, s.plain.length)
+    eq(s.marks.length, s.plain.length)
+  })
+
+  test('值变化压成一行，左旧右新', () => {
+    const s = sbs('{"v":"1.0.0"}', '{"v":"1.1.0"}')
+    const row = s.plain.find((l) => l.includes('1.0.0'))
+    const [left, right] = cols(row)
+    ok(left.startsWith('-'), `左列应是删除侧：${left}`)
+    ok(left.includes('1.0.0'), `左列应是旧值：${left}`)
+    ok(right.startsWith('+'), `右列应是新增侧：${right}`)
+    ok(right.includes('1.1.0'), `右列应是新值：${right}`)
+  })
+
+  test('值变化在分栏里比统一视图少一行', () => {
+    const tree = diff(p('{"v":1}'), p('{"v":2}')).tree
+    eq(unified(tree).plain.length - sideBySide(tree).plain.length, 1)
+  })
+
+  test('仅写法不同两侧各显示自己的字面量，不用箭头', () => {
+    const s = sbs('{"r":4.8}', '{"r":4.80}')
+    const row = s.plain.find((l) => l.includes('4.8'))
+    const [left, right] = cols(row)
+    ok(left.includes('4.8') && !left.includes('4.80'), `左列：${left}`)
+    ok(right.includes('4.80'), `右列：${right}`)
+    ok(!row.includes('→'), '分栏不该出现箭头，那是统一视图的写法')
+  })
+
+  test('只在一侧的内容，另一侧留空格子', () => {
+    const s = sbs('{"a":1}', '{"a":1,"b":2}')
+    const row = s.plain.find((l) => l.includes('"b"'))
+    const [left, right] = cols(row)
+    eq(left, '', '左列应为空')
+    ok(right.includes('"b"'), `右列应有新增的键：${right}`)
+    // 空格子要真的有元素，否则那一列会塌
+    ok(
+      s.html.some((h) => h.includes('dc-none')),
+      'html 里应有空格子元素',
+    )
+  })
+
+  test('未变的行两列内容相同', () => {
+    const s = sbs('{"a":1,"b":2}', '{"a":1,"b":9}')
+    const row = s.plain.find((l) => l.includes('"a"'))
+    const [left, right] = cols(row)
+    eq(left, right)
+  })
+
+  test('每行都是两个格子', () => {
+    const s = sbs('{"a":1,"gone":2}', '{"a":9,"fresh":3}')
+    for (const h of s.html) {
+      eq((h.match(/class="dc /g) || []).length, 2, `每行应恰好两个格子：${h}`)
+    }
+  })
+
+  test('行的类名带上这一行的性质', () => {
+    const s = sbs('{"a":1,"gone":2}', '{"a":9,"fresh":3}')
+    const kinds = new Set(
+      s.html.map((h) => (h.match(/dr-(\w+)/) || [])[1]).filter(Boolean),
+    )
+    ok(kinds.has('same'), '应有未变行')
+    ok(kinds.has('changed'), '应有改动行')
+    ok(kinds.has('added'), '应有新增行')
+    ok(kinds.has('removed'), '应有删除行')
+  })
+
+  test('类型变化时两侧行数不等，少的那侧补空格子', () => {
+    // 对象三行 vs 数组三行，这里故意让行数不同
+    const s = sbs('{"a":{"x":1,"y":2}}', '{"a":[1]}')
+    ok(
+      s.html.some((h) => h.includes('dc-none')),
+      '行数不等时应出现空格子',
+    )
+    // 每一行仍然是两个格子，列不会错位
+    for (const h of s.html) {
+      eq((h.match(/class="dc /g) || []).length, 2)
+    }
+  })
+
+  test('jumps 与统一视图、summary 三者数量一致', () => {
+    const r = diff(
+      p('{"a":1,"gone":2,"o":{"x":1,"y":2}}'),
+      p('{"a":9,"fresh":3,"o":{"y":2,"x":1}}'),
+    )
+    eq(sideBySide(r.tree).jumps.length, r.summary.total)
+    eq(unified(r.tree).jumps.length, r.summary.total)
+  })
+
+  test('width 是单列最长多少个字符', () => {
+    const s = sbs('{"a":1}', '{"a":1}')
+    const longest = Math.max(
+      ...s.plain.map((l) => cols(l)[0].replace(/^[-+~]\s*/, '').length),
+    )
+    ok(s.width >= longest, `width ${s.width} 应不小于最长行 ${longest}`)
+    ok(s.width > 0)
+  })
+
+  test('纯文本两列按列宽对齐', () => {
+    const s = sbs('{"a":1,"bbbbbbbbbb":2}', '{"a":9,"bbbbbbbbbb":2}')
+    const at = s.plain.map((l) => l.indexOf(' | '))
+    eq(new Set(at).size, 1, `分隔位置应一致：${JSON.stringify(at)}`)
+  })
+
+  test('内容被转义', () => {
+    const s = sbs('{"a":"<b>"}', '{"a":"x"}')
+    const joined = s.html.join('')
+    ok(!joined.includes('<b>'), '尖括号必须转义')
+    ok(joined.includes('&lt;b&gt;'))
+  })
+
+  test('两侧完全相同时没有差异行', () => {
+    const s = sbs('{"a":[1,2],"b":{"c":3}}', '{"a":[1,2],"b":{"c":3}}')
+    eq(s.jumps.length, 0)
+    eq(s.marks.filter((m) => m !== ' ').length, 0, '无差异时不该有标记行')
+  })
+
+  test('只看差异的过滤对分栏同样有效', () => {
+    const mk = (hit) =>
+      '{' +
+      Array.from(
+        { length: 60 },
+        (_, i) => `"k${i}":${i === 30 && hit ? 99 : i}`,
+      ).join(',') +
+      '}'
+    const s = sbs(mk(false), mk(true))
+    const rows = diffOnlyRows(s.marks).filter((i) => i >= 0)
+    ok(
+      rows.length < s.plain.length / 4,
+      `应大幅缩减：${s.plain.length} → ${rows.length}`,
+    )
+  })
+
+  test('缩进可配', () => {
+    const s = sideBySide(diff(p('{"a":{"b":1}}'), p('{"a":{"b":1}}')).tree, {
+      indent: '\t',
+    })
+    ok(
+      s.plain.some((l) => l.includes('\t\t')),
+      '应用 Tab 缩进',
     )
   })
 })

@@ -407,6 +407,15 @@
                 <input type="checkbox" id="diff-only" />
                 <span data-i18n="btn.diffOnly">只看差异</span>
               </label>
+              <!-- 分栏只对文本视图有意义，所以跟着视图显隐 -->
+              <label
+                class="switch"
+                data-only-view="text"
+                data-i18n-title="btn.split.title"
+              >
+                <input type="checkbox" id="diff-split" />
+                <span data-i18n="btn.split">分栏</span>
+              </label>
             </div>
             <span class="toolbar-sep"></span>
             <div class="toolbar-group" data-only-view="tree">

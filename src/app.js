@@ -11,7 +11,7 @@
 import { parse, JsonError } from './lib/parser.js'
 import { serialize, stats } from './lib/formatter.js'
 import { TreeView } from './lib/tree.js'
-import { diff, unified, diffOnlyRows } from './lib/diff.js'
+import { diff, unified, sideBySide, diffOnlyRows } from './lib/diff.js'
 import * as Yaml from './lib/yaml.js'
 import { t, getLang, setLang, nextLang, LANGS } from './lib/i18n.js'
 import './styles.css'
@@ -54,6 +54,7 @@ const dom = {
   diffStats: $('diff-stats'),
   diffPos: $('diff-pos'),
   diffOnly: $('diff-only'),
+  diffSplit: $('diff-split'),
 }
 
 /* ══ 多语言 ═════════════════════════════════════════ */
@@ -468,8 +469,10 @@ function loadPrefs() {
     document.documentElement.dataset.theme = 'dark'
   }
   if (prefs.view === 'text') switchView('text')
-  if (typeof prefs.paneRatio === 'number') applyRatio(prefs.paneRatio)
+  if (typeof prefs.paneRatio === 'number') state.paneRatio = prefs.paneRatio
+  if (typeof prefs.splitRatio === 'number') state.splitRatio = prefs.splitRatio
   if (prefs.diffFormat) dom.diffFormat.value = prefs.diffFormat
+  if (prefs.diffSplit) dom.diffSplit.checked = true
   if (prefs.mode === 'diff') savedMode = 'diff'
   syncThemeIcon()
 }
@@ -486,8 +489,10 @@ function savePrefs() {
         theme: document.documentElement.dataset.theme,
         view: state.view,
         paneRatio: state.paneRatio,
+        splitRatio: state.splitRatio,
         mode: state.mode,
         diffFormat: dom.diffFormat.value,
+        diffSplit: dom.diffSplit.checked,
       }),
     )
   } catch (_) {
@@ -1121,7 +1126,13 @@ let diffTextJumps = []
 function paintDiffText() {
   if (!lastDiff) return
 
-  const u = lastDiff.text || (lastDiff.text = unified(lastDiff.tree))
+  // 两种呈现各缓存一份：来回切开关时不必重算
+  const split = dom.diffSplit.checked
+  const key = split ? 'split' : 'unified'
+  if (!lastDiff[key]) {
+    lastDiff[key] = split ? sideBySide(lastDiff.tree) : unified(lastDiff.tree)
+  }
+  const u = lastDiff[key]
 
   // 「只看差异」：只留差异行与上下若干行，中间折叠处插一个占位
   let plain = u.plain
@@ -1148,6 +1159,19 @@ function paintDiffText() {
   textLines.sep = '' // 每行已是块级元素，再插换行会多出空行
   diffTextJumps = jumps
 
+  /*
+   * 分栏时把列宽写成 CSS 变量。等宽字体下 1ch 就是一个字符，所以按最长那行
+   * 的字符数定宽最准；两列同宽才能对齐。比面板宽就让容器横向滚动 ——
+   * 格子里不能换行，换行会让行高不齐，虚拟滚动立刻错位。
+   */
+  dom.outputCode.classList.toggle('is-split', split)
+  if (split) {
+    // +3 给行首标记与列间的分隔线留位置
+    dom.outputCode.style.setProperty('--diff-col', `${u.width + 3}ch`)
+  } else {
+    dom.outputCode.style.removeProperty('--diff-col')
+  }
+
   dom.textSizer.style.height = `${plain.length * textRowHeight() + 20}px`
   textFirst = -1
   paintTextRows(true)
@@ -1156,8 +1180,13 @@ function paintDiffText() {
 /** 对比模式下可复制/下载的文本：统一 diff 的纯文本形式。 */
 function diffPlainText() {
   if (!lastDiff) return ''
-  const u = lastDiff.text || (lastDiff.text = unified(lastDiff.tree))
-  return u.plain.join('\n')
+  // 导出的形态跟着当前呈现走：看的是分栏就导出分栏
+  const split = dom.diffSplit.checked
+  const key = split ? 'split' : 'unified'
+  if (!lastDiff[key]) {
+    lastDiff[key] = split ? sideBySide(lastDiff.tree) : unified(lastDiff.tree)
+  }
+  return lastDiff[key].plain.join('\n')
 }
 
 /**
@@ -1246,6 +1275,8 @@ function switchMode(mode, opts) {
     else setStatus('idle', t('badge.idle'), t('status.waiting'))
   }
 
+  syncRatio()
+
   // 窄屏下每个模式的默认面板不一样
   if (isNarrow()) switchPane(mode === 'diff' ? 'diff-a' : 'input')
 
@@ -1267,6 +1298,7 @@ function switchView(view) {
 
   // 对比模式两个视图画的是同一份 diff 结果，只是呈现不同
   if (state.mode === 'diff') {
+    syncRatio() // 树形与分栏文本用的分栏比例不同
     if (lastDiff) {
       if (view === 'text') paintDiffText()
       else if (rendered.tree !== lastDiff.tree) {
@@ -1490,14 +1522,44 @@ function loadFile(file) {
 
 /* ══ 分栏拖动 ═══════════════════════════════════════ */
 
+/**
+ * 分栏 diff 要横向摆两列，左边的输入区就该让位，否则两列挤在一半宽度里很难读。
+ *
+ * 做法是给分栏状态单独记一个比例，而不是加一个「隐藏输入」的开关 ——
+ * 分隔条本来就能拖，多一个控件反而多一处要理解的地方。两个比例各自记住，
+ * 所以在任一状态下手动拖过的宽度都不会被另一个状态覆盖。
+ */
+const SPLIT_RATIO_DEFAULT = 0.24
+
+/** 当前该用哪个比例：分栏 diff 时用窄的那个。 */
+const inSplitLayout = () =>
+  state.mode === 'diff' && state.view === 'text' && dom.diffSplit.checked
+
 function applyRatio(ratio) {
   const clamped = Math.min(0.85, Math.max(0.15, ratio))
-  state.paneRatio = clamped
+  if (inSplitLayout()) state.splitRatio = clamped
+  else state.paneRatio = clamped
+
   // 两个模式各有一个输入面板，同一时刻只显示一个，两个都设省得切模式时再算
   $('pane-input').style.flex = `1 1 ${clamped * 100}%`
   $('pane-diff-input').style.flex = `1 1 ${clamped * 100}%`
   $('pane-output').style.flex = `1 1 ${(1 - clamped) * 100}%`
   gutterViewport = 0 // 输入面板宽高变了，缓存的可视高度作废
+}
+
+/** 当前生效的比例值。 */
+const currentRatio = () =>
+  inSplitLayout()
+    ? state.splitRatio === undefined
+      ? SPLIT_RATIO_DEFAULT
+      : state.splitRatio
+    : state.paneRatio === undefined
+      ? 0.5
+      : state.paneRatio
+
+/** 按当前状态重新套用对应的比例。 */
+function syncRatio() {
+  applyRatio(currentRatio())
 }
 
 function initSplitter() {
@@ -1532,17 +1594,17 @@ function initSplitter() {
   splitter.addEventListener('keydown', (event) => {
     const step = 0.02
     if (event.key === 'ArrowLeft') {
-      applyRatio(state.paneRatio - step)
+      applyRatio(currentRatio() - step)
       savePrefs()
     }
     if (event.key === 'ArrowRight') {
-      applyRatio(state.paneRatio + step)
+      applyRatio(currentRatio() + step)
       savePrefs()
     }
   })
 
   splitter.addEventListener('dblclick', () => {
-    applyRatio(0.5)
+    applyRatio(inSplitLayout() ? SPLIT_RATIO_DEFAULT : 0.5)
     savePrefs()
   })
 }
@@ -1805,6 +1867,15 @@ dom.diffOnly.addEventListener('change', () => {
   if (state.mode === 'diff' && state.view === 'text') paintDiffText()
 })
 
+dom.diffSplit.addEventListener('change', () => {
+  // 两种呈现的行数不一样（值变化在分栏里只占一行），所以游标要复位
+  diffCursor = -1
+  dom.diffPos.textContent = ''
+  syncRatio() // 分栏要更宽，输入区让位
+  savePrefs()
+  if (state.mode === 'diff' && state.view === 'text') paintDiffText()
+})
+
 $('btn-swap').addEventListener('click', () => {
   const a = dom.inputA.value
   dom.inputA.value = dom.inputB.value
@@ -1987,7 +2058,7 @@ document.addEventListener('keydown', (event) => {
 // 先铺语言，再读偏好 —— loadPrefs 里 syncThemeIcon 要用到词条
 applyI18n()
 loadPrefs()
-if (state.paneRatio === undefined) applyRatio(0.5)
+syncRatio()
 initSplitter()
 renderGutter()
 updateInputStats()

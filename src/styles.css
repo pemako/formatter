@@ -1120,6 +1120,80 @@ body[data-mode='diff'] #pane-input {
   outline-offset: -2px;
 }
 
+/* -- 分栏 diff -- */
+
+/*
+ * 分栏时每行仍是一个块级元素，里面横排两个格子。所以虚拟滚动完全不用改，
+ * 行高也保持一致 —— 分栏最怕某一格换行导致行高不齐、整列跟着错位，
+ * 因此格子里 white-space: pre 不换行，超宽交给容器横向滚动。
+ *
+ * 列宽由 JS 按最长那行的字符数写成 --diff-col（等宽字体下 1ch 就是一个
+ * 字符，所以准确）；两列同宽才对得齐。
+ */
+#output-code.is-split {
+  /* 让格子的 min-width 把容器顶开；比面板宽时由 .output 横向滚动 */
+  min-width: 100%;
+}
+
+.dr {
+  display: flex;
+  align-items: stretch;
+}
+
+/*
+ * 两列等宽：flex-basis 与 min-width 都取 --diff-col。
+ * 面板比内容宽时两列平分多出来的空间（不会右边空一块），
+ * 内容比面板宽时 min-width 顶住不塌，容器横向滚动。
+ */
+.dc {
+  flex: 1 1 var(--diff-col, 50ch);
+  min-width: var(--diff-col, 50ch);
+  white-space: pre;
+  overflow: hidden;
+}
+
+/* 列间分隔线画在右列左边，不占额外的行 */
+.dr > .dc + .dc {
+  border-left: 1px solid var(--border-strong);
+}
+
+.dc-add {
+  background: var(--diff-add-bg);
+  box-shadow: inset 3px 0 var(--diff-add);
+}
+.dc-add .dl-mark {
+  color: var(--diff-add);
+  font-weight: 700;
+}
+
+.dc-del {
+  background: var(--diff-del-bg);
+  box-shadow: inset 3px 0 var(--diff-del);
+}
+.dc-del .dl-mark {
+  color: var(--diff-del);
+  font-weight: 700;
+}
+
+.dc-fmt {
+  box-shadow: inset 3px 0 var(--diff-fmt);
+}
+.dc-fmt .dl-mark {
+  color: var(--diff-fmt);
+}
+
+/* 另一侧没有对应内容：给点底纹表示「这里本来就没有东西」，
+   而不是让人以为内容丢了 */
+.dc-none {
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    var(--gutter-bg) 5px,
+    var(--gutter-bg) 10px
+  );
+}
+
 /* ══ 窄屏：上下堆叠 ════════════════════════════════════ */
 /* 面板切换条：只在窄屏出现 */
 .pane-switch {

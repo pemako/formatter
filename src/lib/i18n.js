@@ -172,6 +172,8 @@ const dict = {
     'btn.diffNext': '下一个差异',
     'btn.diffOnly': '只看差异',
     'btn.diffOnly.title': '隐藏没有差异的部分',
+    'btn.split': '分栏',
+    'btn.split.title': '左右两列显示：左边改动前，右边改动后',
     'btn.swap': '交换',
     'btn.swap.title': '交换两侧内容',
     'diff.was': '（原 {what}）',
@@ -343,6 +345,9 @@ const dict = {
     'btn.diffNext': 'Next difference',
     'btn.diffOnly': 'Differences only',
     'btn.diffOnly.title': 'Hide everything that matches',
+    'btn.split': 'Split',
+    'btn.split.title':
+      'Two columns: original on the left, changed on the right',
     'btn.swap': 'Swap',
     'btn.swap.title': 'Swap the two sides',
     'diff.was': ' (was {what})',

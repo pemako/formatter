@@ -1243,3 +1243,161 @@ test('切回格式化模式后文本视图不残留 diff 行', () => {
   eq(dlRows().length, 0, '格式化模式不该有 diff 行')
   ok($('output-code').textContent.includes('"x"'), '应显示格式化模式的内容')
 })
+
+/* ══ 15. 分栏 diff ═══════════════════════════════════ */
+
+const setSwitch = (id, on) => {
+  $(id).checked = on
+  $(id).dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+const drRows = () => [...$('output-code').querySelectorAll(':scope > .dr')]
+
+test('分栏开关默认关闭，默认仍是统一视图', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  clickDiffTab('text')
+  eq($('diff-split').checked, false, '默认不该开分栏')
+  eq(drRows().length, 0, '默认不该有分栏行')
+  ok(dlRows().length > 0, '默认应是统一视图的行')
+})
+
+test('开启分栏后每行是两个格子', () => {
+  runDiff('{"a":1,"gone":2}', '{"a":9,"fresh":3}')
+  clickDiffTab('text')
+  setSwitch('diff-split', true)
+
+  const rows = drRows()
+  ok(rows.length > 0, '应有分栏行')
+  for (const r of rows) {
+    eq(r.querySelectorAll('.dc').length, 2, '每行两个格子')
+  }
+  ok($('output-code').classList.contains('is-split'), '容器应带 is-split')
+  ok($('output-code').style.getPropertyValue('--diff-col'), '应设置列宽变量')
+  setSwitch('diff-split', false)
+})
+
+test('关闭分栏回到统一视图，列宽变量清掉', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  clickDiffTab('text')
+  setSwitch('diff-split', true)
+  ok($('output-code').classList.contains('is-split'))
+  setSwitch('diff-split', false)
+  ok(!$('output-code').classList.contains('is-split'))
+  eq($('output-code').style.getPropertyValue('--diff-col'), '')
+  eq(drRows().length, 0, '不该残留分栏行')
+  ok(dlRows().length > 0, '应回到统一视图')
+})
+
+test('分栏时值变化只占一行', () => {
+  runDiff('{"v":1}', '{"v":2}')
+  clickDiffTab('text')
+  const unifiedCount = dlRows().length
+  setSwitch('diff-split', true)
+  eq(drRows().length, unifiedCount - 1, '值变化从两行压成一行')
+  setSwitch('diff-split', false)
+})
+
+test('分栏时输入面板让出宽度，关掉后恢复', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  clickDiffTab('text')
+  // jsdom 没有真实布局，所以断言 flex 样式而不是像素宽度
+  const inputFlex = () => $('pane-diff-input').style.flex
+  const before = inputFlex()
+  setSwitch('diff-split', true)
+  const during = inputFlex()
+  ok(during !== before, `分栏时应改变比例：${before} → ${during}`)
+  // 分栏时输入区应更窄
+  const pct = (f) => parseFloat(f.match(/([\d.]+)%/)[1])
+  ok(pct(during) < pct(before), `分栏时输入区应更窄：${during}`)
+  setSwitch('diff-split', false)
+  eq(inputFlex(), before, '关掉分栏应恢复原比例')
+})
+
+test('切到差异树时用回常规比例，切回分栏文本再让位', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  clickDiffTab('text')
+  setSwitch('diff-split', true)
+  const split = $('pane-diff-input').style.flex
+  clickDiffTab('tree')
+  const tree = $('pane-diff-input').style.flex
+  ok(tree !== split, '树形视图不该沿用分栏的窄比例')
+  clickDiffTab('text')
+  eq($('pane-diff-input').style.flex, split, '切回分栏文本应恢复窄比例')
+  setSwitch('diff-split', false)
+})
+
+test('分栏与只看差异可以同时开', () => {
+  const mk = (hit) =>
+    JSON.stringify(
+      Object.fromEntries(
+        Array.from({ length: 80 }, (_, i) => [
+          `k${i}`,
+          i === 40 && hit ? 'X' : `v${i}`,
+        ]),
+      ),
+    )
+  runDiff(mk(false), mk(true))
+  clickDiffTab('text')
+  setSwitch('diff-split', true)
+  const all = drRows().length
+  setSwitch('diff-only', true)
+  const few = $('output-code').querySelectorAll(':scope > .dl').length
+  ok(few < all / 4, `分栏下过滤也应生效：${all} → ${few}`)
+  ok($('output-code').querySelectorAll('.dl-fold').length >= 1, '应有折叠占位')
+  setSwitch('diff-only', false)
+  setSwitch('diff-split', false)
+})
+
+test('分栏下差异跳转正常，总数与统一视图一致', () => {
+  runDiff('{"a":1,"b":2}', '{"a":9,"b":8}')
+  clickDiffTab('text')
+  click('diff-next')
+  const unifiedLabel = $('diff-pos').textContent
+  setSwitch('diff-split', true)
+  click('diff-next')
+  const splitLabel = $('diff-pos').textContent
+  const n = (s) => s.replace(/^\D*\d+\D+/, '')
+  eq(
+    n(splitLabel),
+    n(unifiedLabel),
+    `总数应一致：${unifiedLabel} / ${splitLabel}`,
+  )
+  setSwitch('diff-split', false)
+})
+
+test('分栏时复制导出的是两列对齐的文本', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  clickDiffTab('text')
+  setSwitch('diff-split', true)
+
+  let copied = ''
+  const orig = navigator.clipboard
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: (t) => ((copied = t), Promise.resolve()) },
+  })
+  click('btn-copy')
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: orig,
+  })
+
+  ok(copied.includes(' | '), `应是两列形式：${JSON.stringify(copied)}`)
+  const at = copied.split('\n').map((l) => l.indexOf(' | '))
+  eq(new Set(at).size, 1, '各行的分隔位置应一致（两列对齐）')
+  setSwitch('diff-split', false)
+})
+
+test('分栏选择会持久化', () => {
+  clickMode('diff')
+  setSwitch('diff-split', true)
+  eq(JSON.parse(localStorage.getItem('json-formatter-prefs')).diffSplit, true)
+  setSwitch('diff-split', false)
+  eq(JSON.parse(localStorage.getItem('json-formatter-prefs')).diffSplit, false)
+})
+
+test('分栏开关只在文本视图出现', () => {
+  clickMode('diff')
+  const label = $('diff-split').closest('label')
+  eq(label.dataset.onlyView, 'text', '应标记为只在文本视图显示')
+})
