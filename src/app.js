@@ -280,15 +280,6 @@ const fileExt = () => (state.outFormat === 'yaml' ? 'yaml' : 'json')
  */
 const TEXT_OVERSCAN = 80
 
-/*
- * 重建 DOM 的触发阈值：首行偏移超过这么多行才重画。
- *
- * 没有这个阈值的话，滚动一行就重建一次 —— 而重建是整段 innerHTML，
- * 代价远大于单纯改 transform。有了 overscan 兜底，位移在阈值内时
- * 只更新 transform 就够了，画面依然正确。
- */
-const TEXT_REBUILD_STEP = 40
-
 /** 当前输出的所有行；纯文本与高亮各存一份，避免滚动时重复序列化。 */
 const textLines = { plain: [], html: [] }
 let textFirst = -1 // 已渲染区间的首行，避免重复绘制
@@ -337,19 +328,31 @@ function paintTextRows(force) {
   if (!total) return
 
   const lh = textRowHeight()
-  const top = dom.output.scrollTop
-  const visible = Math.ceil(dom.output.clientHeight / lh) + TEXT_OVERSCAN * 2
-  const want = Math.max(0, Math.floor(top / lh) - TEXT_OVERSCAN)
+  const viewLines = Math.ceil(dom.output.clientHeight / lh)
+  const visible = viewLines + TEXT_OVERSCAN * 2
+  const firstVisible = Math.floor(dom.output.scrollTop / lh)
+  const want = Math.max(0, firstVisible - TEXT_OVERSCAN)
 
-  // 位移还在 overscan 的缓冲里，已渲染的行足够覆盖视口 —— 不重建 DOM。
-  // 这是手感的关键：重建是整段 innerHTML，比改 transform 贵得多。
-  if (
-    !force &&
+  /*
+   * 跳过重建的条件是「已渲染的区间确实盖住了视口」，而不是「want 离
+   * textFirst 不远」。
+   *
+   * 曾经用的是后者（|want - textFirst| < 40）。它错在 want 被
+   * max(0, …) 夹住了：靠近顶部时 want 恒为 0，不再反映视口实际移动了
+   * 多少。于是快速上滑时可能停在 textFirst=20 却判定「够近」跳过重建，
+   * 而 transform 仍平移了 20 行 —— 顶部就空出 20 行。
+   * 复现序列（首行依次为）：0 → 280 → 100 → 0。
+   *
+   * 按覆盖判断顺带更省：只有滚出 overscan 缓冲才重建，比原来每 40 行
+   * 一次更少，手感不受影响。
+   */
+  const needEnd = Math.min(total, firstVisible + viewLines)
+  const covers =
     textFirst >= 0 &&
-    Math.abs(want - textFirst) < TEXT_REBUILD_STEP
-  ) {
-    return
-  }
+    textFirst <= firstVisible &&
+    textFirst + visible >= needEnd
+
+  if (!force && covers) return
 
   textFirst = want
   const last = Math.min(total, want + visible)

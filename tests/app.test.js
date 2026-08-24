@@ -972,3 +972,82 @@ test('aria-label 也走 i18n（没有可见文本的控件靠它读屏）', () =
   eq(seg.getAttribute('aria-label'), 'Output format')
   $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
 })
+
+test('快速上下滑动后回到顶部，顶部不能是空白', async () => {
+  /*
+   * 曾经的 bug：跳过重建的判断用的是「want 离 textFirst 不远」
+   * （|want - textFirst| < 40）。want 被 max(0, …) 夹住，靠近顶部时恒为 0，
+   * 不再反映视口实际移动了多少 —— 于是快速上滑可能停在 textFirst=20 却
+   * 判定「够近」跳过重建，transform 仍平移了 20 行，顶部空出 20 行。
+   *
+   * 这里用的首行序列 0 → 280 → 100 → 0 是推出来的最短复现路径：
+   * 滚动处理是 rAF 节流的，快速滑动一次就只采到这么几个位置。
+   *
+   * 不变式：已渲染内容的起点绝不能低于视口顶部，否则上面就是空白。
+   */
+  const json = JSON.stringify(
+    Array.from({ length: 3000 }, (_, i) => ({ id: i, name: `用户 ${i}` })),
+  )
+  setInput(json)
+  setSelect('input-format', 'json')
+  clickSeg('json')
+  click('btn-format')
+  await settle()
+  clickTab('text')
+  await settle()
+
+  const code = $('output-code')
+  const out = $('output')
+  const lh = 20 // jsdom 下 lineHeight 取不到，app.js 回退到 20
+  const offset = () =>
+    parseFloat((code.style.transform.match(/-?[\d.]+/) || [0])[0]) || 0
+
+  const scrollTo = async (line) => {
+    out.scrollTop = line * lh
+    out.dispatchEvent(new window.Event('scroll'))
+    await new Promise((r) => setTimeout(r, 30))
+    return { line, top: out.scrollTop, rendered: offset() }
+  }
+
+  const trail = []
+  for (const line of [0, 280, 100, 0]) trail.push(await scrollTo(line))
+
+  for (const s of trail) {
+    ok(
+      s.rendered <= s.top,
+      `首行 ${s.line} 处渲染起点 ${s.rendered}px 高于视口顶部 ${s.top}px，` +
+        `顶部会空出 ${(s.rendered - s.top) / lh} 行`,
+    )
+  }
+  eq(offset(), 0, '回到顶部时渲染起点必须是 0')
+})
+
+test('随机跳转滚动位置，任何位置都不露白', async () => {
+  // 覆盖判断要对所有跳法成立，不只是那一条复现路径
+  const json = JSON.stringify(
+    Array.from({ length: 2000 }, (_, i) => ({ id: i })),
+  )
+  setInput(json)
+  setSelect('input-format', 'json')
+  click('btn-format')
+  await settle()
+  clickTab('text')
+  await settle()
+
+  const code = $('output-code')
+  const out = $('output')
+  const offset = () =>
+    parseFloat((code.style.transform.match(/-?[\d.]+/) || [0])[0]) || 0
+
+  // 固定序列而不是真随机，失败时能复现
+  const lines = [0, 500, 90, 1200, 100, 5, 800, 40, 0, 1500, 20, 0]
+  for (const line of lines) {
+    out.scrollTop = line * 20
+    out.dispatchEvent(new window.Event('scroll'))
+    await new Promise((r) => setTimeout(r, 30))
+    ok(
+      offset() <= out.scrollTop,
+      `跳到首行 ${line}：渲染起点 ${offset()}px > 视口顶部 ${out.scrollTop}px`,
+    )
+  }
+})
