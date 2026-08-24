@@ -10,7 +10,7 @@ import { describe } from 'vitest'
 import { test, eq, ok } from './helpers.js'
 import { parse } from '../src/lib/parser.js'
 import { parse as parseYaml } from '../src/lib/yaml.js'
-import { diff, identical } from '../src/lib/diff.js'
+import { diff, identical, unified, diffOnlyRows } from '../src/lib/diff.js'
 
 const p = (s) => parse(s).value
 const y = (s) => parseYaml(s).value
@@ -415,5 +415,227 @@ describe('根节点', () => {
 
   test('根是数组', () => {
     eq(sum('[1,2]', '[1,3]').total, 2)
+  })
+})
+
+describe('unified：统一 diff 文本', () => {
+  const lines = (a, b, opts) => unified(diff(p(a), p(b)).tree, opts).plain
+  const text = (a, b) => lines(a, b).join('\n')
+
+  test('三份数组等长且一一对应', () => {
+    const u = unified(diff(p('{"a":1,"b":2}'), p('{"a":9,"c":3}')).tree)
+    eq(u.html.length, u.plain.length)
+    eq(u.marks.length, u.plain.length)
+  })
+
+  test('未变的行以空格开头', () => {
+    const out = lines('{"a":1}', '{"a":1}')
+    ok(
+      out.every((l) => l.startsWith('  ')),
+      `全部应是未变行：\n${out.join('\n')}`,
+    )
+  })
+
+  test('值变化拆成 -/+ 一对', () => {
+    eq(
+      text('{"v":"1.0.0"}', '{"v":"1.1.0"}'),
+      '  {\n-   "v": "1.0.0"\n+   "v": "1.1.0"\n  }',
+    )
+  })
+
+  test('仅写法不同用一行 ~ 写清 旧 → 新', () => {
+    eq(text('{"r":4.8}', '{"r":4.80}'), '  {\n~   "r": 4.8 → 4.80\n  }')
+  })
+
+  test('新增的键整块标 +', () => {
+    const out = lines('{}', '{"o":{"x":1,"y":2}}')
+    const plus = out.filter((l) => l.startsWith('+'))
+    eq(plus.length, 4, `对象的四行都该标 +：\n${out.join('\n')}`)
+  })
+
+  test('删除的键整块标 -', () => {
+    const out = lines('{"o":{"x":1}}', '{}')
+    ok(
+      out.filter((l) => l.startsWith('-')).length === 3,
+      `应有三行标 -：\n${out.join('\n')}`,
+    )
+  })
+
+  test('键序不同只标开括号那一行，闭括号不标', () => {
+    const out = lines('{"o":{"a":1,"b":2}}', '{"o":{"b":2,"a":1}}')
+    const marked = out.filter((l) => l.startsWith('~'))
+    eq(marked.length, 1, `只该标一行：\n${out.join('\n')}`)
+    ok(marked[0].includes('"o"'), '标的应是 o 的开括号那行')
+  })
+
+  test('类型变化时两侧各整块渲染一次', () => {
+    const out = lines('{"a":{"x":1}}', '{"a":[1]}')
+    ok(
+      out.some((l) => l.startsWith('-') && l.includes('{')),
+      '应有 - 的对象',
+    )
+    ok(
+      out.some((l) => l.startsWith('+') && l.includes('[')),
+      '应有 + 的数组',
+    )
+  })
+
+  test('逗号只在同级最后一项之后省略', () => {
+    const out = lines('{"a":1,"b":2}', '{"a":1,"b":2}')
+    ok(out[1].endsWith(','), `第一项应有逗号：${out[1]}`)
+    ok(!out[2].endsWith(','), `最后一项不该有逗号：${out[2]}`)
+  })
+
+  test('空对象与空数组写在一行', () => {
+    eq(
+      text('{"e":{},"f":[]}', '{"e":{},"f":[]}'),
+      '  {\n    "e": {},\n    "f": []\n  }',
+    )
+  })
+
+  test('缩进可配', () => {
+    const out = lines('{"a":{"b":1}}', '{"a":{"b":1}}', { indent: '\t' })
+    ok(out[2].startsWith('  \t\t'), `应用 Tab 缩进：${JSON.stringify(out[2])}`)
+  })
+
+  test('html 每行都是块级元素并带状态类', () => {
+    const u = unified(diff(p('{"a":1,"b":2}'), p('{"a":9}')).tree)
+    ok(
+      u.html.every((h) => h.startsWith('<span class="dl dl-')),
+      '每行都要包一层带状态类的块级元素',
+    )
+    ok(
+      u.html.some((h) => h.includes('dl-del')),
+      '应有删除行',
+    )
+    ok(
+      u.html.some((h) => h.includes('dl-add')),
+      '应有新增行',
+    )
+    ok(
+      u.html.some((h) => h.includes('dl-same')),
+      '应有未变行',
+    )
+  })
+
+  test('html 里的内容被转义', () => {
+    const u = unified(diff(p('{"a":"<script>"}'), p('{"a":"x"}')).tree)
+    const joined = u.html.join('')
+    ok(!joined.includes('<script>'), '尖括号必须转义')
+    ok(joined.includes('&lt;script&gt;'), '应转义成实体')
+  })
+
+  test('marks 与行首字符一致', () => {
+    const u = unified(diff(p('{"a":1,"b":2,"c":3}'), p('{"a":9,"b":2}')).tree)
+    u.plain.forEach((l, i) => {
+      eq(l[0], u.marks[i], `第 ${i} 行标记应一致：${l}`)
+    })
+  })
+
+  test('两侧完全相同时没有任何标记行', () => {
+    const u = unified(
+      diff(p('{"a":[1,2],"b":{"c":3}}'), p('{"a":[1,2],"b":{"c":3}}')).tree,
+    )
+    eq(u.marks.filter((m) => m !== ' ').length, 0, '无差异时不该有标记行')
+  })
+
+  test('根是数组也能渲染', () => {
+    eq(text('[1,2]', '[1,3]'), '  [\n    1,\n-   2\n+   3\n  ]')
+  })
+
+  test('根是标量也能渲染', () => {
+    eq(text('1', '2'), '- 1\n+ 2')
+  })
+
+  test('差异行数与 summary 对得上', () => {
+    const r = diff(p('{"a":1,"gone":2}'), p('{"a":9,"fresh":3}'))
+    const u = unified(r.tree)
+    // 一处改动 = 一对 -/+，一处新增 = 一行 +，一处删除 = 一行 -
+    eq(u.marks.filter((m) => m === '-').length, 2)
+    eq(u.marks.filter((m) => m === '+').length, 2)
+    eq(r.summary.total, 3)
+  })
+})
+
+describe('diffOnlyRows：只看差异', () => {
+  const marksOf = (a, b) => unified(diff(p(a), p(b)).tree).marks
+
+  test('无差异时不保留任何实行', () => {
+    const rows = diffOnlyRows(marksOf('{"a":1}', '{"a":1}'))
+    eq(rows.filter((i) => i >= 0).length, 0, '完全相同时没有要看的行')
+  })
+
+  test('差异行连同上下文一起保留', () => {
+    const marks = ' '
+      .repeat(20)
+      .split('')
+      .map(() => ' ')
+    marks[10] = '+'
+    const rows = diffOnlyRows(marks, 3).filter((i) => i >= 0)
+    eq(rows, [7, 8, 9, 10, 11, 12, 13])
+  })
+
+  test('折叠处插一个占位行', () => {
+    const marks = new Array(40).fill(' ')
+    marks[5] = '+'
+    marks[35] = '-'
+    const rows = diffOnlyRows(marks, 2)
+    eq(rows.filter((i) => i === -1).length, 3, '首、中、尾各一处折叠')
+    ok(rows.indexOf(-1) === 0, '开头就有折叠')
+  })
+
+  test('相邻差异不会重复保留同一行', () => {
+    const marks = new Array(10).fill(' ')
+    marks[4] = '-'
+    marks[5] = '+'
+    const rows = diffOnlyRows(marks, 2).filter((i) => i >= 0)
+    eq(new Set(rows).size, rows.length, '不应有重复下标')
+    eq(rows, [2, 3, 4, 5, 6, 7])
+  })
+
+  test('上下文默认 3 行', () => {
+    const marks = new Array(20).fill(' ')
+    marks[10] = '~'
+    eq(diffOnlyRows(marks).filter((i) => i >= 0).length, 7)
+  })
+
+  test('差异贴着首尾时不越界', () => {
+    const marks = [' ', ' ', ' ']
+    marks[0] = '+'
+    marks[2] = '-'
+    const rows = diffOnlyRows(marks, 3).filter((i) => i >= 0)
+    eq(rows, [0, 1, 2])
+  })
+})
+
+describe('unified：逗号按各自那一侧算', () => {
+  const text = (a, b) => unified(diff(p(a), p(b)).tree).plain.join('\n')
+
+  test('删掉的末项在 A 里本是最后一项，不该跟逗号', () => {
+    // 合并序列是 [1, -2, +3]，-2 在合并序列里不是最后一项，
+    // 但在 A（[1,2]）里是 —— 逗号要按 A 算
+    eq(text('[1,2]', '[1,3]'), '  [\n    1,\n-   2\n+   3\n  ]')
+  })
+
+  test('新增的末项在 B 里是最后一项，也不该跟逗号', () => {
+    eq(text('{"a":1}', '{"a":1,"b":2}'), '  {\n    "a": 1,\n+   "b": 2\n  }')
+  })
+
+  test('删掉中间项时前后逗号仍然对', () => {
+    // LCS 会把 3 配上对，所以它是未变的上下文行而不是新增
+    eq(text('[1,2,3]', '[1,3]'), '  [\n    1,\n-   2,\n    3\n  ]')
+  })
+
+  test('未变的末项后面跟着新增项时按 B 算', () => {
+    // B 里 "a" 后面还有 "b"，所以 "a" 要跟逗号
+    const out = text('{"a":1}', '{"a":1,"b":2}').split('\n')
+    ok(out[1].endsWith(','), `"a" 应跟逗号：${out[1]}`)
+  })
+
+  test('整块删除的子树内部逗号自洽', () => {
+    eq(
+      text('{"o":{"x":1,"y":2}}', '{}'),
+      '  {\n-   "o": {\n-     "x": 1,\n-     "y": 2\n-   }\n  }',
+    )
   })
 })

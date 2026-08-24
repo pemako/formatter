@@ -352,11 +352,28 @@
               文本
             </button>
           </div>
-          <!-- 对比模式只有差异树一个视图，所以给个静态标题而不是可点的 tab -->
-          <div class="tabs" data-only-mode="diff">
-            <span class="tab is-active is-static" data-i18n="tab.diff">
+          <!--
+            对比模式的两个视图。用的是和格式化模式同一套 data-view，
+            所以 data-only-view 那些显隐规则、展开/折叠按钮的隐藏、
+            搜索栏的显隐都不用另写一份。
+          -->
+          <div class="tabs" role="tablist" data-only-mode="diff">
+            <button
+              class="tab is-active"
+              data-view="tree"
+              role="tab"
+              data-i18n="tab.diff"
+            >
               差异树
-            </span>
+            </button>
+            <button
+              class="tab"
+              data-view="text"
+              role="tab"
+              data-i18n="tab.diffText"
+            >
+              文本
+            </button>
           </div>
           <div class="toolbar">
             <div
@@ -401,14 +418,11 @@
               </button>
             </div>
             <span class="toolbar-sep" data-only-view="tree"></span>
-            <div class="toolbar-group" data-only-mode="format">
-              <button class="btn" id="btn-copy" data-i18n="btn.copy">
-                复制
-              </button>
-              <button class="btn" id="btn-download" data-i18n="btn.download">
-                下载
-              </button>
-            </div>
+            <!-- 复制/下载两个模式都有：对比模式下导出的是统一 diff 文本 -->
+            <button class="btn" id="btn-copy" data-i18n="btn.copy">复制</button>
+            <button class="btn" id="btn-download" data-i18n="btn.download">
+              下载
+            </button>
           </div>
         </div>
 

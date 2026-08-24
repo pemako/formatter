@@ -648,6 +648,11 @@ body.is-resizing {
   top: 0;
   left: 0;
   display: block;
+  /*
+   * 绝对定位会收缩到内容宽度，于是 diff 的整行底色只铺到最长那行为止，
+   * 右边留一大片空白。撑到容器宽度即可；比容器宽的长行仍会把它顶开。
+   */
+  min-width: 100%;
   padding: 10px 12px;
   will-change: transform;
 }
@@ -979,11 +984,6 @@ body[data-mode='diff'] #pane-input {
   font-size: 11px;
 }
 
-/* 对比模式的视图标题不可点，样式上要和可点的 tab 区分开 */
-.tab.is-static {
-  cursor: default;
-}
-
 /* 空的时候不占宽度，否则上下两个跳转按钮之间会空出一条缝
    （和 .search-count 同一个道理） */
 .diff-pos {
@@ -1059,6 +1059,65 @@ body[data-mode='diff'] #pane-input {
 .is-diff-only .node[data-diff='added'] .node,
 .is-diff-only .node[data-diff='removed'] .node {
   display: block;
+}
+
+/* -- 统一 diff 文本 -- */
+
+/*
+ * 每行是一个块级元素，这样背景色能盖满整行。行高必须和 .view-text 一致 ——
+ * 虚拟滚动按 lineHeight 算位置，差一点就会整体错位。
+ */
+.dl {
+  display: block;
+  padding-left: 2px;
+}
+
+.dl-mark {
+  display: inline-block;
+  width: 1.2em;
+  color: var(--text-dim);
+  /* 手选复制时不带上行首标记；「复制」按钮走 diffPlainText()，那份是带的 */
+  user-select: none;
+}
+
+.dl-add {
+  background: var(--diff-add-bg);
+  box-shadow: inset 3px 0 var(--diff-add);
+}
+.dl-add .dl-mark {
+  color: var(--diff-add);
+  font-weight: 700;
+}
+
+.dl-del {
+  background: var(--diff-del-bg);
+  box-shadow: inset 3px 0 var(--diff-del);
+}
+.dl-del .dl-mark {
+  color: var(--diff-del);
+  font-weight: 700;
+}
+
+.dl-fmt {
+  box-shadow: inset 3px 0 var(--diff-fmt);
+}
+.dl-fmt .dl-mark {
+  color: var(--diff-fmt);
+}
+
+/* 「只看差异」折叠掉的段落 */
+.dl-fold {
+  display: block;
+  padding-left: 2px;
+  color: var(--text-dim);
+  background: var(--gutter-bg);
+  user-select: none;
+}
+
+/* 跳转到的当前那一行 */
+.dl.is-current {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 /* ══ 窄屏：上下堆叠 ════════════════════════════════════ */

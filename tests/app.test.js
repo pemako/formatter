@@ -1051,3 +1051,195 @@ test('随机跳转滚动位置，任何位置都不露白', async () => {
     )
   }
 })
+
+/* ══ 14. 对比模式的文本视图 ══════════════════════════ */
+
+const clickDiffTab = (view) => {
+  document
+    .querySelector(`.tabs[data-only-mode="diff"] .tab[data-view="${view}"]`)
+    .dispatchEvent(new Event('click', { bubbles: true }))
+}
+
+const dlRows = () => [...$('output-code').querySelectorAll(':scope > .dl')]
+
+test('对比模式有差异树与文本两个视图', () => {
+  clickMode('diff')
+  const tabs = [
+    ...document.querySelectorAll('.tabs[data-only-mode="diff"] .tab'),
+  ]
+  eq(tabs.length, 2)
+  eq(
+    tabs.map((t) => t.dataset.view),
+    ['tree', 'text'],
+  )
+})
+
+test('文本视图渲染统一 diff，每行带状态类', () => {
+  runDiff('{"a":1,"gone":2}', '{"a":9,"fresh":3}')
+  clickDiffTab('text')
+  const rows = dlRows()
+  ok(rows.length > 0, '应渲染出行')
+  const classes = rows.map((r) => r.className)
+  ok(
+    classes.some((c) => c.includes('dl-del')),
+    '应有删除行',
+  )
+  ok(
+    classes.some((c) => c.includes('dl-add')),
+    '应有新增行',
+  )
+  ok(
+    classes.some((c) => c.includes('dl-same')),
+    '应有未变行',
+  )
+})
+
+test('值变化在文本里是 -/+ 一对', () => {
+  runDiff('{"v":"1.0.0"}', '{"v":"1.1.0"}')
+  clickDiffTab('text')
+  const text = dlRows().map((r) => r.textContent)
+  ok(
+    text.some((l) => l.startsWith('-') && l.includes('1.0.0')),
+    `应有 - 旧值：${JSON.stringify(text)}`,
+  )
+  ok(
+    text.some((l) => l.startsWith('+') && l.includes('1.1.0')),
+    `应有 + 新值：${JSON.stringify(text)}`,
+  )
+})
+
+test('仅写法不同在文本里是一行 ~', () => {
+  runDiff('{"r":4.8}', '{"r":4.80}')
+  clickDiffTab('text')
+  const row = dlRows().find((r) => r.className.includes('dl-fmt'))
+  ok(row, '应有 dl-fmt 行')
+  ok(row.textContent.includes('→'), `应写明 旧 → 新：${row.textContent}`)
+})
+
+test('两个视图切来切去，内容各自正确', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  clickDiffTab('text')
+  ok(dlRows().length > 0, '文本视图应有内容')
+  ok($('view-text').classList.contains('is-active'), '文本视图应可见')
+
+  clickDiffTab('tree')
+  // 切走的那个视图内容留在 DOM 里但已隐藏 —— 和格式化模式一致，
+  // 虚拟滚动保证它只有几十行，不值得每次切换都重建
+  ok(!$('view-text').classList.contains('is-active'), '文本视图应隐藏')
+  ok($('view-tree').classList.contains('is-active'), '树形视图应可见')
+  ok($('view-tree').querySelector('[data-path="$.a"]'), '树形视图应有内容')
+
+  clickDiffTab('text')
+  ok(dlRows().length > 0, '再切回文本应有内容')
+  ok($('view-text').classList.contains('is-active'), '文本视图应重新可见')
+})
+
+test('只看差异会缩掉大段未变内容并插折叠占位', () => {
+  // 200 个键只改一个，过滤后应只剩改动处加上下文
+  const mk = (hit) =>
+    JSON.stringify(
+      Object.fromEntries(
+        Array.from({ length: 200 }, (_, i) => [
+          `k${i}`,
+          i === 100 && hit ? 'CHANGED' : `v${i}`,
+        ]),
+      ),
+    )
+  runDiff(mk(false), mk(true))
+  clickDiffTab('text')
+  const before = dlRows().length
+
+  $('diff-only').checked = true
+  $('diff-only').dispatchEvent(new Event('change', { bubbles: true }))
+  const after = dlRows().length
+
+  ok(after < before / 5, `应大幅缩减：${before} → ${after}`)
+  ok(
+    $('output-code').querySelectorAll('.dl-fold').length >= 1,
+    '折叠处应有占位行',
+  )
+  // 改动本身必须还在
+  const text = dlRows().map((r) => r.textContent)
+  ok(
+    text.some((l) => l.includes('CHANGED')),
+    '改动行不能被过滤掉',
+  )
+
+  $('diff-only').checked = false
+  $('diff-only').dispatchEvent(new Event('change', { bubbles: true }))
+  eq(dlRows().length, before, '取消过滤应恢复')
+})
+
+test('文本视图里的差异跳转与树形共用同一套序号', () => {
+  runDiff('{"a":1,"b":2,"c":3}', '{"a":9,"b":8,"c":7}')
+  // 树形视图
+  clickDiffTab('tree')
+  click('diff-next')
+  const treeLabel = $('diff-pos').textContent
+  // 文本视图
+  clickDiffTab('text')
+  click('diff-next')
+  const textLabel = $('diff-pos').textContent
+  // 两边的 n 必须一致（i 可能因各自游标不同）
+  const n = (s) => s.replace(/^\D*\d+\D+/, '')
+  eq(n(textLabel), n(treeLabel), `总数应一致：${treeLabel} / ${textLabel}`)
+})
+
+test('复制与下载在对比模式导出 diff 文本', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  let copied = ''
+  const orig = navigator.clipboard
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: (t) => {
+        copied = t
+        return Promise.resolve()
+      },
+    },
+  })
+  click('btn-copy')
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: orig,
+  })
+
+  ok(copied.includes('- '), `应含删除行：${JSON.stringify(copied)}`)
+  ok(copied.includes('+ '), `应含新增行：${JSON.stringify(copied)}`)
+  ok(copied.includes('"a"'), '应含键名')
+})
+
+test('对比模式下复制/下载按钮可见', () => {
+  clickMode('diff')
+  ok($('btn-copy'), '复制按钮应存在')
+  ok($('btn-download'), '下载按钮应存在')
+})
+
+test('无内容时对比模式的复制给出提示而不是空复制', () => {
+  clickMode('diff')
+  click('btn-diff-clear')
+  click('btn-copy')
+  ok($('toast').textContent.length > 0, '应给出「没有可复制的内容」之类的提示')
+})
+
+test('文本视图下切语言，行内容跟着重画', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  clickDiffTab('text')
+  const before = dlRows().length
+  $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
+  eq(dlRows().length, before, '换语言后文本视图仍应有内容')
+  ok(/difference/i.test(status().message), '状态栏应已切英文')
+  $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
+})
+
+test('切回格式化模式后文本视图不残留 diff 行', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  clickDiffTab('text')
+  ok(dlRows().length > 0)
+  clickMode('format')
+  setInput('{"x":1}')
+  click('btn-format')
+  clickTab('text')
+  eq(dlRows().length, 0, '格式化模式不该有 diff 行')
+  ok($('output-code').textContent.includes('"x"'), '应显示格式化模式的内容')
+})

@@ -11,7 +11,7 @@
 import { parse, JsonError } from './lib/parser.js'
 import { serialize, stats } from './lib/formatter.js'
 import { TreeView } from './lib/tree.js'
-import { diff } from './lib/diff.js'
+import { diff, unified, diffOnlyRows } from './lib/diff.js'
 import * as Yaml from './lib/yaml.js'
 import { t, getLang, setLang, nextLang, LANGS } from './lib/i18n.js'
 import './styles.css'
@@ -122,6 +122,8 @@ function switchLang() {
       tree.setDiffPaths(lastDiff.diffPaths)
       tree.setDiffOnly(dom.diffOnly.checked)
       rendered.tree = lastDiff.tree
+      if (state.view === 'text') paintDiffText()
+      diffCursor = -1
       dom.diffPos.textContent = ''
       const s = lastDiff.summary
       if (s.total === 0) {
@@ -280,8 +282,14 @@ const fileExt = () => (state.outFormat === 'yaml' ? 'yaml' : 'json')
  */
 const TEXT_OVERSCAN = 80
 
-/** 当前输出的所有行；纯文本与高亮各存一份，避免滚动时重复序列化。 */
-const textLines = { plain: [], html: [] }
+/**
+ * 当前输出的所有行；纯文本与高亮各存一份，避免滚动时重复序列化。
+ *
+ * sep 是拼接可见行时用的分隔符。格式化模式下每行的高亮标记自闭合、行与行
+ * 之间靠换行分隔，所以用换行；对比模式要给整行上色，每行外面包了一层块级
+ * 元素，块之间再插换行就会多出空行，所以用空串。
+ */
+const textLines = { plain: [], html: [], sep: '\n' }
 let textFirst = -1 // 已渲染区间的首行，避免重复绘制
 let textLineHeight = 0
 
@@ -304,6 +312,7 @@ function paintText(node, plain, opts) {
 
   textLines.plain = plain.split('\n')
   textLines.html = html.split('\n')
+  textLines.sep = '\n'
 
   // 行数对不上说明高亮与纯文本的换行处理不一致，那样滚动会错位。
   // 宁可退回整份渲染，也不要显示错位的内容。
@@ -356,7 +365,9 @@ function paintTextRows(force) {
 
   textFirst = want
   const last = Math.min(total, want + visible)
-  dom.outputCode.innerHTML = textLines.html.slice(want, last).join('\n')
+  dom.outputCode.innerHTML = textLines.html
+    .slice(want, last)
+    .join(textLines.sep)
   dom.outputCode.style.transform = `translateY(${want * lh}px)`
 }
 
@@ -364,6 +375,7 @@ function paintTextRows(force) {
 function clearText() {
   textLines.plain = []
   textLines.html = []
+  textLines.sep = '\n'
   textFirst = -1
   dom.outputCode.textContent = ''
   dom.outputCode.style.transform = ''
@@ -992,7 +1004,10 @@ function parseSide(el, errKey) {
 /** 清空对比结果与相关界面状态。 */
 function clearDiff() {
   lastDiff = null
+  diffCursor = -1
+  diffTextJumps = []
   tree.clearDiffNav()
+  clearText()
   dom.viewTree.textContent = ''
   dom.output.classList.remove('has-content')
   dom.diffPos.textContent = ''
@@ -1052,6 +1067,7 @@ function doDiff() {
 
     const result = diff(ra.value, rb.value)
     lastDiff = result
+    diffCursor = -1
 
     // 合并树也是合法的节点树，所以直接交给同一个 TreeView
     tree.render(result.tree)
@@ -1061,6 +1077,10 @@ function doDiff() {
     dom.output.classList.add('has-content')
     dom.diffPos.textContent = ''
     updateDiffStats()
+
+    // 停在文本视图时把文本也画出来，否则要手动切一下才出内容
+    if (state.view === 'text') paintDiffText()
+    else clearText()
 
     const s = result.summary
     if (s.total === 0) {
@@ -1085,17 +1105,109 @@ function doDiff() {
   }, t('busy.parse'))
 }
 
-/** 差异跳转。 */
+/** 折叠占位符。 */
+const DIFF_FOLD = '\u22ef' // ⋯
+
+/** 文本视图里每处差异的行号（受「只看差异」过滤影响）。 */
+let diffTextJumps = []
+
+/**
+ * 把统一 diff 文本交给文本视图。
+ *
+ * 复用格式化模式那套虚拟滚动：DOM 里永远只有视口内的几十行，所以再大的
+ * diff 也不卡。区别只有两点 —— 每行外面包了块级元素好整行上色，因此拼接
+ * 时不能再插换行（见 textLines.sep）。
+ */
+function paintDiffText() {
+  if (!lastDiff) return
+
+  const u = lastDiff.text || (lastDiff.text = unified(lastDiff.tree))
+
+  // 「只看差异」：只留差异行与上下若干行，中间折叠处插一个占位
+  let plain = u.plain
+  let html = u.html
+  let jumps = u.jumps
+
+  if (dom.diffOnly.checked) {
+    const rows = diffOnlyRows(u.marks)
+    // 折叠占位行用 -1 表示
+    plain = rows.map((i) => (i < 0 ? DIFF_FOLD : u.plain[i]))
+    html = rows.map((i) =>
+      i < 0 ? `<span class="dl dl-fold">${DIFF_FOLD}</span>` : u.html[i],
+    )
+    // 跳转目标要换算到过滤后的坐标系
+    const at = new Map()
+    rows.forEach((src, out) => {
+      if (src >= 0) at.set(src, out)
+    })
+    jumps = u.jumps.map((line) => (at.has(line) ? at.get(line) : -1))
+  }
+
+  textLines.plain = plain
+  textLines.html = html
+  textLines.sep = '' // 每行已是块级元素，再插换行会多出空行
+  diffTextJumps = jumps
+
+  dom.textSizer.style.height = `${plain.length * textRowHeight() + 20}px`
+  textFirst = -1
+  paintTextRows(true)
+}
+
+/** 对比模式下可复制/下载的文本：统一 diff 的纯文本形式。 */
+function diffPlainText() {
+  if (!lastDiff) return ''
+  const u = lastDiff.text || (lastDiff.text = unified(lastDiff.tree))
+  return u.plain.join('\n')
+}
+
+/**
+ * 差异跳转。两个视图共用一套序号 —— unified() 的 jumps 与 diff() 的
+ * diffPaths 顺序、长度都一致，所以「第 i / n 处」在树里和文本里指同一处。
+ */
+let diffCursor = -1
+
 function stepDiff(delta) {
-  if (!lastDiff || !lastDiff.diffPaths.length) {
+  const total = lastDiff ? lastDiff.diffPaths.length : 0
+  if (!total) {
     toast(t('diff.noDiffToJump'))
     return
   }
-  const i = tree.stepDiff(delta)
+
+  diffCursor = (diffCursor + delta + total) % total
+
+  if (state.view === 'text') {
+    const line = diffTextJumps[diffCursor]
+    // 被「只看差异」折叠掉的目标（理论上不会有，差异行一定保留）
+    if (line >= 0) {
+      const lh = textRowHeight()
+      // 让目标行大致居中，滚动后由 scroll 事件触发重绘
+      dom.output.scrollTop = Math.max(
+        0,
+        line * lh - dom.output.clientHeight / 2,
+      )
+      paintTextRows(true)
+      highlightDiffLine(line)
+    }
+  } else {
+    tree.stepDiff(delta)
+    diffCursor = tree.diffIndex
+  }
+
   dom.diffPos.textContent = t('diff.jumpHint', {
-    i: i + 1,
-    n: lastDiff.diffPaths.length,
+    i: diffCursor + 1,
+    n: total,
   })
+}
+
+/** 给文本视图里当前跳到的那一行加个标记。 */
+function highlightDiffLine(line) {
+  dom.outputCode
+    .querySelectorAll('.dl.is-current')
+    .forEach((el) => el.classList.remove('is-current'))
+  // 只渲染了视口那几十行，所以按相对下标取
+  const rows = dom.outputCode.querySelectorAll(':scope > .dl')
+  const el = rows[line - textFirst]
+  if (el) el.classList.add('is-current')
 }
 
 /**
@@ -1152,6 +1264,21 @@ function switchView(view) {
   })
   dom.viewTree.classList.toggle('is-active', view === 'tree')
   dom.viewText.classList.toggle('is-active', view === 'text')
+
+  // 对比模式两个视图画的是同一份 diff 结果，只是呈现不同
+  if (state.mode === 'diff') {
+    if (lastDiff) {
+      if (view === 'text') paintDiffText()
+      else if (rendered.tree !== lastDiff.tree) {
+        tree.render(lastDiff.tree)
+        tree.setDiffPaths(lastDiff.diffPaths)
+        tree.setDiffOnly(dom.diffOnly.checked)
+        rendered.tree = lastDiff.tree
+      }
+    }
+    savePrefs()
+    return
+  }
 
   // 切到某个视图时才渲染它，省掉另一半的开销。
   // rendered 记着每个视图上次画的是什么，不一致才重画：
@@ -1516,22 +1643,30 @@ dom.fileInput.addEventListener('change', (event) => {
 })
 
 $('btn-copy').addEventListener('click', () => {
-  if (!state.formatted) {
+  const text = state.mode === 'diff' ? diffPlainText() : state.formatted
+  if (!text) {
     toast(t('toast.nothingToCopy'))
     return
   }
-  copyText(state.formatted, t('toast.copied'))
+  copyText(text, t('toast.copied'))
 })
 
 $('btn-download').addEventListener('click', () => {
-  if (!state.formatted) {
+  const inDiff = state.mode === 'diff'
+  const text = inDiff ? diffPlainText() : state.formatted
+  if (!text) {
     toast(t('toast.nothingToDownload'))
     return
   }
-  const ext = fileExt()
-  const name = `formatted.${ext}`
-  const mime = ext === 'yaml' ? 'text/yaml' : 'application/json'
-  const blob = new Blob([state.formatted], { type: `${mime};charset=utf-8` })
+  // diff 文本同时含 - 与 + 行，不是合法 JSON，所以给 .diff 后缀
+  const ext = inDiff ? 'diff' : fileExt()
+  const name = `${inDiff ? 'diff' : 'formatted'}.${ext}`
+  const mime = inDiff
+    ? 'text/plain'
+    : ext === 'yaml'
+      ? 'text/yaml'
+      : 'application/json'
+  const blob = new Blob([text], { type: `${mime};charset=utf-8` })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
@@ -1666,6 +1801,8 @@ $('diff-prev').addEventListener('click', () => stepDiff(-1))
 
 dom.diffOnly.addEventListener('change', () => {
   tree.setDiffOnly(dom.diffOnly.checked)
+  // 文本视图的过滤是重算行数组，不是 CSS 隐藏 —— 虚拟滚动要按新的行数记账
+  if (state.mode === 'diff' && state.view === 'text') paintDiffText()
 })
 
 $('btn-swap').addEventListener('click', () => {

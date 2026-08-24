@@ -19,9 +19,10 @@
  * 而这里能抓到 —— 见 numbersEqual。
  *
  * 合并树可以直接交给 tree.js 渲染：它仍是合法的节点树，只是每个节点上
- * 多挂一个 _diff。
+ * 多挂一个 _diff。unified() 则把同一棵合并树渲染成 git diff 那种单列文本，
+ * 所以两个视图报的永远是同一份结果。
  */
-import { serialize } from './formatter.js'
+import { serialize, quote, escapeHtml } from './formatter.js'
 
 /**
  * 数组用 LCS 对齐时的预算，按「表格单元数」算而不是长度。
@@ -34,6 +35,14 @@ import { serialize } from './formatter.js'
 const LCS_BUDGET = 4_000_000
 
 const isBranch = (n) => n.t === 'object' || n.t === 'array'
+
+/*
+ * 内部分隔符。用于拼「键名 + 出现序号」以及把键序压成一个字符串来比较。
+ * 取一个 JSON 键里不可能出现的字符，这样 {"a#0": …} 这种键不会和
+ * 「第 0 个 a」撞上。写成 \u0000 而不是直接敲控制字符 —— 后者会让整个
+ * 源文件被 grep 之类的工具当成二进制。
+ */
+const SEP = '\u0000'
 
 /* ── 值比较 ───────────────────────────────────────── */
 
@@ -293,7 +302,7 @@ export function diff(a, b) {
       return entries.map((e) => {
         const n = seen.get(e.key) || 0
         seen.set(e.key, n + 1)
-        return e.key + ' #' + n
+        return e.key + SEP + '#' + n
       })
     }
     const aIds = idsOf(na.entries)
@@ -302,6 +311,17 @@ export function diff(a, b) {
     const bMap = new Map(bIds.map((id, i) => [id, nb.entries[i]]))
 
     const order = mergeOrder(aIds, bIds)
+    // 键集合相同但顺序不同 —— 语义没变，只是写法不同。
+    //
+    // 这一笔要在递归子节点之前记：diffPaths 的顺序就是差异跳转的顺序，
+    // 而 unified() 把容器的 ~ 标在开括号那行、也就是子节点之前。两边都
+    // 按「先容器后子节点」，两个视图的第 i 处差异才指向同一处。
+    let status = 'same'
+    const sameSet =
+      aIds.length === bIds.length && aIds.every((id) => bMap.has(id))
+    if (sameSet && aIds.join(SEP) !== bIds.join(SEP)) status = 'format'
+    tally(status, path)
+
     const entries = []
     let hasDiff = false
 
@@ -319,13 +339,6 @@ export function diff(a, b) {
       if (value._diff.hasDiff) hasDiff = true
       entries.push({ key, value })
     }
-
-    // 键集合相同但顺序不同 —— 语义没变，只是写法不同
-    let status = 'same'
-    const sameSet =
-      aIds.length === bIds.length && aIds.every((id) => bMap.has(id))
-    if (sameSet && aIds.join('') !== bIds.join('')) status = 'format'
-    tally(status, path)
 
     return {
       t: 'object',
@@ -388,4 +401,257 @@ export function diff(a, b) {
 /** 两棵树是否完全一致（连写法都一样）。比跑完整 diff 便宜。 */
 export function identical(a, b) {
   return serialize(a, { indent: '' }) === serialize(b, { indent: '' })
+}
+
+/* ── 统一 diff 文本 ───────────────────────────────── */
+
+/**
+ * 行首标记。用 git diff 的约定，另加一个 `~` 表示「仅写法不同」——
+ * 那类差异数据其实没变，和真正的增删改混在一起会误导。
+ */
+const MARK = { same: ' ', added: '+', removed: '-', tilde: '~' }
+
+const MARK_CLASS = { ' ': 'same', '+': 'add', '-': 'del', '~': 'fmt' }
+
+/** 一个待输出的片段；cls 为 null 表示不套 token 样式的纯文本。 */
+const tok = (cls, text) => ({ cls, text })
+
+function scalarTok(n) {
+  switch (n.t) {
+    case 'string':
+      return tok('string', quote(n.v))
+    case 'number':
+      return tok('number', n.raw)
+    case 'bool':
+      return tok('bool', n.v ? 'true' : 'false')
+    default:
+      return tok('null', 'null')
+  }
+}
+
+/**
+ * 把合并树渲染成统一 diff 的文本（单列，`-`/`+` 交错，像 git diff）。
+ *
+ * 注意这不是「对两份文本做行 diff」—— 那样会和差异树报的结果不一致
+ * （键序变化会变成一片红绿）。这里走的是同一棵合并树，所以两个视图
+ * 的差异判定完全一致，只是呈现方式不同。
+ *
+ * 输出不是合法的 JSON（同时含 `-` 与 `+` 行），这和 git diff 一样是预期的。
+ *
+ * @param {object} tree diff() 产出的合并树
+ * @param {object} [opts] indent：一级缩进，默认两个空格
+ * @returns {{plain: string[], html: string[], marks: string[], jumps: number[]}}
+ *   plain / html / marks 三份等长，按行对应 —— plain 供复制与下载，
+ *   html 供渲染，marks 供「只看差异」过滤。
+ *   jumps 是每一处差异的起始行号，顺序与 diff() 的 diffPaths 一致，
+ *   长度等于 summary.total，所以两个视图的「第 i / n 处」指的是同一处。
+ */
+export function unified(tree, opts) {
+  const options = opts || {}
+  const unit = options.indent === undefined ? '  ' : options.indent
+
+  const plain = []
+  const html = []
+  const marks = []
+  const jumps = []
+
+  /** 记下一处差异的起始行。在 emit 之前调用。 */
+  const mark1 = () => jumps.push(plain.length)
+
+  function emit(mark, depth, parts) {
+    const pad = unit.repeat(depth)
+    plain.push(mark + ' ' + pad + parts.map((p) => p.text).join(''))
+
+    const body = parts
+      .map((p) =>
+        p.cls
+          ? `<span class="tok-${p.cls}">${escapeHtml(p.text)}</span>`
+          : escapeHtml(p.text),
+      )
+      .join('')
+    // 整行包一层块级元素，否则背景色只盖住文字而不是整行
+    html.push(
+      `<span class="dl dl-${MARK_CLASS[mark]}">` +
+        `<span class="dl-mark">${mark === ' ' ? '&nbsp;' : mark}</span>` +
+        escapeHtml(pad) +
+        body +
+        `</span>`,
+    )
+    marks.push(mark)
+  }
+
+  const kidsOf = (n) => (n.t === 'object' ? n.entries : n.items)
+  const braces = (n) => (n.t === 'object' ? ['{', '}'] : ['[', ']'])
+
+  /** 键前缀：对象成员是 `"key": `，数组成员没有前缀。 */
+  const keyParts = (parent, kid) =>
+    parent.t === 'object'
+      ? [tok('key', quote(kid.key)), tok('punct', ':'), tok(null, ' ')]
+      : []
+
+  const childNode = (parent, kid) => (parent.t === 'object' ? kid.value : kid)
+
+  /**
+   * 渲染一棵普通节点树，整块用同一个 mark。
+   * 用于整块增删，以及类型变化时分别渲染两侧。
+   */
+  function emitPlain(node, prefix, depth, mark, comma) {
+    const tail = comma ? ',' : ''
+
+    if (!isBranch(node)) {
+      emit(mark, depth, [
+        ...prefix,
+        scalarTok(node),
+        ...(tail ? [tok('punct', tail)] : []),
+      ])
+      return
+    }
+
+    const [open, close] = braces(node)
+    const kids = kidsOf(node)
+    if (!kids.length) {
+      emit(mark, depth, [...prefix, tok('punct', open + close + tail)])
+      return
+    }
+
+    emit(mark, depth, [...prefix, tok('punct', open)])
+    kids.forEach((kid, i) => {
+      emitPlain(
+        childNode(node, kid),
+        keyParts(node, kid),
+        depth + 1,
+        mark,
+        i < kids.length - 1,
+      )
+    })
+    emit(mark, depth, [tok('punct', close + tail)])
+  }
+
+  /**
+   * 按合并树上的 _diff 分派。
+   *
+   * comma 是 {a, b} 两个标志而不是一个布尔值：逗号要按各自所在的那一侧算。
+   * `-` 行按改动前（A）的结构，其余按改动后（B）的 —— 合并序列里的位置
+   * 两侧都不等于，直接用它会出现「A 里本是最后一项却跟了个逗号」这种
+   * 读起来别扭的行。
+   */
+  function emitDiff(node, prefix, depth, comma) {
+    const d = node._diff
+    const status = d ? d.status : 'same'
+    const tail = comma.b ? ',' : ''
+
+    // 整块增删：diff() 不往这类子树里递归，所以直接整块渲染
+    if (status === 'added') {
+      mark1()
+      emitPlain(node, prefix, depth, MARK.added, comma.b)
+      return
+    }
+    if (status === 'removed') {
+      mark1()
+      emitPlain(node, prefix, depth, MARK.removed, comma.a)
+      return
+    }
+
+    // 值或类型变了：两侧各渲染一次，成 -/+ 一对
+    if (status === 'changed') {
+      mark1()
+      emitPlain(d.a, prefix, depth, MARK.removed, comma.a)
+      emitPlain(d.b, prefix, depth, MARK.added, comma.b)
+      return
+    }
+
+    // 仅写法不同的标量：一行写清 旧 → 新，不占两行
+    if (status === 'format' && !isBranch(node)) {
+      mark1()
+      emit(MARK.tilde, depth, [
+        ...prefix,
+        scalarTok(d.a),
+        tok(null, ' → '),
+        scalarTok(d.b),
+        ...(tail ? [tok('punct', tail)] : []),
+      ])
+      return
+    }
+
+    if (!isBranch(node)) {
+      emit(MARK.same, depth, [
+        ...prefix,
+        scalarTok(node),
+        ...(tail ? [tok('punct', tail)] : []),
+      ])
+      return
+    }
+
+    // 容器。status 为 format 表示键序变了 —— 只标开括号那一行，
+    // 闭括号跟着标会让人以为整块都变了
+    const openMark = status === 'format' ? MARK.tilde : MARK.same
+    if (status === 'format') mark1()
+    const [open, close] = braces(node)
+    const kids = kidsOf(node)
+
+    if (!kids.length) {
+      emit(openMark, depth, [...prefix, tok('punct', open + close + tail)])
+      return
+    }
+
+    // 每个孩子在两侧各自是不是「后面还有东西」，据此决定逗号
+    const n = kids.length
+    const statusOf = (kid) => {
+      const kd = childNode(node, kid)._diff
+      return kd ? kd.status : 'same'
+    }
+    const inA = kids.map((k) => statusOf(k) !== 'added')
+    const inB = kids.map((k) => statusOf(k) !== 'removed')
+    const laterA = new Array(n).fill(false)
+    const laterB = new Array(n).fill(false)
+    for (let i = n - 2; i >= 0; i--) {
+      laterA[i] = laterA[i + 1] || inA[i + 1]
+      laterB[i] = laterB[i + 1] || inB[i + 1]
+    }
+
+    emit(openMark, depth, [...prefix, tok('punct', open)])
+    kids.forEach((kid, i) => {
+      emitDiff(childNode(node, kid), keyParts(node, kid), depth + 1, {
+        a: laterA[i],
+        b: laterB[i],
+      })
+    })
+    emit(MARK.same, depth, [tok('punct', close + tail)])
+  }
+
+  emitDiff(tree, [], 0, { a: false, b: false })
+  return { plain, html, marks, jumps }
+}
+
+/**
+ * 「只看差异」用的过滤：保留有差异的行，外加上下若干行上下文。
+ * 返回保留下来的行下标，调用方据此从 plain/html 里取。
+ *
+ * 折叠掉的段落用一个 `⋯` 占位行提示，否则跨度会看不出来。
+ * @param {string[]} marks unified() 给的 marks
+ * @param {number} [context] 上下各留几行，默认 3
+ */
+export function diffOnlyRows(marks, context) {
+  const ctx = context === undefined ? 3 : context
+  const keep = new Uint8Array(marks.length)
+
+  for (let i = 0; i < marks.length; i++) {
+    if (marks[i] === ' ') continue
+    const from = Math.max(0, i - ctx)
+    const to = Math.min(marks.length - 1, i + ctx)
+    for (let j = from; j <= to; j++) keep[j] = 1
+  }
+
+  const rows = []
+  let gap = false
+  for (let i = 0; i < marks.length; i++) {
+    if (keep[i]) {
+      rows.push(i)
+      gap = false
+    } else if (!gap) {
+      rows.push(-1) // 折叠占位
+      gap = true
+    }
+  }
+  return rows
 }
