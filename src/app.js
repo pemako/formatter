@@ -3,10 +3,15 @@
  *
  * JSON 与 YAML 共用 parser.js 的节点树，所以「输入格式」与「输出格式」
  * 是两个独立的选择，任意组合都能工作 —— 互相转换就是这么来的。
+ *
+ * 两个模式共用同一套输出面板与 TreeView：
+ *   format  格式化 / 校验单份内容
+ *   diff    对比两份内容，渲染 diff.js 产出的合并树
  */
 import { parse, JsonError } from './lib/parser.js'
 import { serialize, stats } from './lib/formatter.js'
 import { TreeView } from './lib/tree.js'
+import { diff } from './lib/diff.js'
 import * as Yaml from './lib/yaml.js'
 import { t, getLang, setLang, nextLang, LANGS } from './lib/i18n.js'
 import './styles.css'
@@ -41,6 +46,14 @@ const dom = {
   fileInput: $('file-input'),
   toast: $('toast'),
   placeholder: $('placeholder'),
+  // 对比模式
+  modeSwitch: $('mode-switch'),
+  inputA: $('input-a'),
+  inputB: $('input-b'),
+  diffFormat: $('diff-format'),
+  diffStats: $('diff-stats'),
+  diffPos: $('diff-pos'),
+  diffOnly: $('diff-only'),
 }
 
 /* ══ 多语言 ═════════════════════════════════════════ */
@@ -48,10 +61,11 @@ const dom = {
 /**
  * 把词条填进带 data-i18n* 标记的元素。
  *
- * 三种标记：
+ * 五种标记：
  *   data-i18n           元素文本
  *   data-i18n-title     title 属性（悬停提示）
  *   data-i18n-placeholder  输入框占位符
+ *   data-i18n-aria      aria-label（读屏用，没有可见文本的控件）
  *   data-i18n-html      需要插标签的文案（比如带 <kbd> 的快捷键提示）
  */
 function applyI18n() {
@@ -63,6 +77,9 @@ function applyI18n() {
   })
   document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
     el.placeholder = t(el.dataset.i18nPlaceholder)
+  })
+  document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+    el.setAttribute('aria-label', t(el.dataset.i18nAria))
   })
   document.querySelectorAll('[data-i18n-html]').forEach((el) => {
     el.innerHTML = t(el.dataset.i18nHtml, {
@@ -85,6 +102,9 @@ function syncLangLabel() {
 /**
  * 切换语言。除了静态文本，还要把已经显示在屏幕上的动态内容重画一遍 ——
  * 状态栏、统计、搜索计数都是运行时拼出来的，不重画就会中英混杂。
+ *
+ * 树形视图里的「N 个键」「显示更多」也走词条，而它们是渲染时就写进 DOM 的，
+ * 所以必须重建整棵树，光换静态文本不够。
  */
 function switchLang() {
   setLang(nextLang())
@@ -93,6 +113,44 @@ function switchLang() {
   updateInputStats()
   updateOutputStats()
   updateSearchLabel()
+
+  // 树是渲染时把译文写死进 DOM 的，换语言必须重建
+  if (state.mode === 'diff') {
+    updateDiffStats()
+    if (lastDiff) {
+      tree.render(lastDiff.tree)
+      tree.setDiffPaths(lastDiff.diffPaths)
+      tree.setDiffOnly(dom.diffOnly.checked)
+      rendered.tree = lastDiff.tree
+      dom.diffPos.textContent = ''
+      const s = lastDiff.summary
+      if (s.total === 0) {
+        setStatus('ok', t('badge.same'), t('diff.identical'))
+      } else if (s.total === s.format) {
+        setStatus(
+          'ok',
+          t('badge.same'),
+          t('diff.identicalFormat', { n: s.format }),
+        )
+      } else {
+        setStatus(
+          'warn',
+          t('badge.diff'),
+          [t('diff.count', { n: s.total }), diffSummaryText(s)].join(' · '),
+        )
+      }
+    } else {
+      setStatus('idle', t('badge.idle'), t('diff.needBoth'))
+    }
+    return
+  }
+
+  if (state.node && state.view === 'tree') {
+    tree.render(state.node)
+    rendered.tree = state.node
+    runSearch()
+  }
+
   // 状态栏：重跑一次当前状态对应的文案。没内容时回到「就绪」
   if (!dom.input.value.trim()) {
     setStatus('idle', t('badge.idle'), t('status.waiting'))
@@ -104,6 +162,7 @@ function switchLang() {
 const STORAGE_KEY = 'json-formatter-prefs'
 
 const state = {
+  mode: 'format', // 'format' | 'diff'
   view: 'tree', // 'tree' | 'text'
   outFormat: 'json', // 'json' | 'yaml'，输出用哪种格式
   inFormat: 'json', // 最近一次实际用于解析的格式（自动识别的结果）
@@ -111,6 +170,7 @@ const state = {
   formatted: '', // 与 node 对应的文本输出，供复制/下载
   errorLine: 0, // 出错行，用于行号高亮；0 表示无错
   errorIndex: -1,
+  errorEl: null, // 出错发生在哪个输入框，供「跳转到出错位置」用
 }
 
 const tree = new TreeView(dom.viewTree, {
@@ -166,13 +226,12 @@ function detectFormat(text) {
 
 /**
  * 定下输入格式；能顺便拿到解析结果就一起带回来。
+ * @param {string} [chosen] 格式选择器的值，默认取格式化模式那个
  * @returns {{format: string, result: object|null}}
  */
-function resolveInFormat(text) {
-  const chosen = dom.inputFormat.value
-  return chosen === 'auto'
-    ? detectFormat(text)
-    : { format: chosen, result: null }
+function resolveInFormat(text, chosen) {
+  const pick = chosen === undefined ? dom.inputFormat.value : chosen
+  return pick === 'auto' ? detectFormat(text) : { format: pick, result: null }
 }
 
 /** 按输出格式序列化节点树。 */
@@ -371,6 +430,12 @@ async function withBusy(job, label, opts) {
 
 /* ══ 偏好持久化 ═════════════════════════════════════ */
 
+/**
+ * 上次用的模式。不在 loadPrefs 里直接切 —— switchMode 会触发解析与渲染，
+ * 那时候分栏比例、行号这些还没初始化完。留到启动流程末尾再应用。
+ */
+let savedMode = null
+
 function loadPrefs() {
   let prefs = {}
   try {
@@ -389,6 +454,8 @@ function loadPrefs() {
   }
   if (prefs.view === 'text') switchView('text')
   if (typeof prefs.paneRatio === 'number') applyRatio(prefs.paneRatio)
+  if (prefs.diffFormat) dom.diffFormat.value = prefs.diffFormat
+  if (prefs.mode === 'diff') savedMode = 'diff'
   syncThemeIcon()
 }
 
@@ -404,6 +471,8 @@ function savePrefs() {
         theme: document.documentElement.dataset.theme,
         view: state.view,
         paneRatio: state.paneRatio,
+        mode: state.mode,
+        diffFormat: dom.diffFormat.value,
       }),
     )
   } catch (_) {
@@ -669,6 +738,7 @@ function parseInput(lenient) {
 
     state.node = null
     state.errorLine = err.line
+    state.errorEl = dom.input
     dom.editor.classList.add('has-error')
     renderGutter()
     setStatus(
@@ -861,10 +931,13 @@ function doRepair() {
     setStatus(
       'ok',
       t('badge.repaired'),
-      `修复了 ${result.warnings.length} 处问题：${result.warnings
-        .map((w) => w.message)
-        .slice(0, 3)
-        .join('；')}`,
+      t('status.repaired', {
+        n: result.warnings.length,
+        detail: result.warnings
+          .map((w) => w.message)
+          .slice(0, 3)
+          .join('；'),
+      }),
     )
     toast(t('toast.repairedN', { n: result.warnings.length }))
   } else {
@@ -873,6 +946,195 @@ function doRepair() {
       inFormat === 'yaml' ? t('toast.reformatted') : t('toast.noRepairNeeded'),
     )
   }
+}
+
+/* ══ 对比模式 ═══════════════════════════════════════ */
+
+/** 最近一次对比的结果，跳转与「只看差异」都要用。 */
+let lastDiff = null
+
+/**
+ * 解析对比模式的一侧。失败时把错误报到状态栏并返回 null。
+ * @param {HTMLTextAreaElement} el 出错时要能跳回这个框
+ * @param {string} errKey 'diff.errorA' | 'diff.errorB'
+ */
+function parseSide(el, errKey) {
+  const text = el.value
+  const detected = resolveInFormat(text, dom.diffFormat.value)
+  if (detected.result) return detected.result
+
+  try {
+    return detected.format === 'yaml' ? Yaml.parse(text) : parse(text)
+  } catch (err) {
+    if (!(err instanceof JsonError)) throw err
+    state.errorIndex = err.index
+    state.errorEl = el
+    setStatus(
+      'error',
+      t('badge.invalid'),
+      t(errKey, {
+        msg: t('status.error', {
+          format: formatLabel(detected.format),
+          line: err.line,
+          column: err.column,
+          message: err.message,
+        }),
+      }),
+      err.index,
+    )
+    return null
+  }
+}
+
+/** 清空对比结果与相关界面状态。 */
+function clearDiff() {
+  lastDiff = null
+  tree.clearDiffNav()
+  dom.viewTree.textContent = ''
+  dom.output.classList.remove('has-content')
+  dom.diffPos.textContent = ''
+  rendered.tree = null
+  updateDiffStats()
+}
+
+function updateDiffStats() {
+  const a = dom.inputA.value
+  const b = dom.inputB.value
+  if (!a && !b) {
+    dom.diffStats.textContent = ''
+    return
+  }
+  const line = (s) => (s ? s.split('\n').length : 0)
+  dom.diffStats.textContent = `A ${line(a)} · B ${line(b)} · ${formatBytes(
+    byteLength(a) + byteLength(b),
+  )}`
+}
+
+/** 把汇总拼成状态栏那一行。 */
+function diffSummaryText(summary) {
+  const base = t('diff.summary', {
+    added: summary.added,
+    removed: summary.removed,
+    changed: summary.changed,
+  })
+  return summary.format
+    ? t('diff.summaryFormat', { base, format: summary.format })
+    : base
+}
+
+/**
+ * 跑一次对比。
+ *
+ * diff 本身很便宜（2 MB 两侧全比也就 65 ms），花时间的仍然是渲染 ——
+ * 所以合并树交给 TreeView 后由它只展开有差异的路径，而不是全铺开。
+ */
+function doDiff() {
+  const rawA = dom.inputA.value
+  const rawB = dom.inputB.value
+
+  if (!rawA.trim() || !rawB.trim()) {
+    clearDiff()
+    setStatus('idle', t('badge.idle'), t('diff.needBoth'))
+    return
+  }
+
+  return withBusy(() => {
+    state.errorIndex = -1
+    state.errorEl = null
+
+    const ra = parseSide(dom.inputA, 'diff.errorA')
+    if (!ra) return
+    const rb = parseSide(dom.inputB, 'diff.errorB')
+    if (!rb) return
+
+    const result = diff(ra.value, rb.value)
+    lastDiff = result
+
+    // 合并树也是合法的节点树，所以直接交给同一个 TreeView
+    tree.render(result.tree)
+    tree.setDiffPaths(result.diffPaths)
+    tree.setDiffOnly(dom.diffOnly.checked)
+    rendered.tree = result.tree
+    dom.output.classList.add('has-content')
+    dom.diffPos.textContent = ''
+    updateDiffStats()
+
+    const s = result.summary
+    if (s.total === 0) {
+      setStatus('ok', t('badge.same'), t('diff.identical'))
+    } else if (s.total === s.format) {
+      // 只有写法不同：数据其实一样，得说清楚，否则用户会以为真变了
+      setStatus(
+        'ok',
+        t('badge.same'),
+        t('diff.identicalFormat', { n: s.format }),
+      )
+    } else {
+      const parts = [t('diff.count', { n: s.total }), diffSummaryText(s)]
+      // 超大数组降级成按位置比对时如实告知，别让人以为是完整比对
+      if (result.degraded.length) {
+        parts.push(t('diff.degraded', { n: result.degraded.length }))
+      }
+      setStatus('warn', t('badge.diff'), parts.join(' · '))
+    }
+
+    if (isNarrow()) switchPane('output')
+  }, t('busy.parse'))
+}
+
+/** 差异跳转。 */
+function stepDiff(delta) {
+  if (!lastDiff || !lastDiff.diffPaths.length) {
+    toast(t('diff.noDiffToJump'))
+    return
+  }
+  const i = tree.stepDiff(delta)
+  dom.diffPos.textContent = t('diff.jumpHint', {
+    i: i + 1,
+    n: lastDiff.diffPaths.length,
+  })
+}
+
+/**
+ * 切换模式。两个模式共用输出面板，所以切换时要把上一个模式的产物清掉，
+ * 否则会看到上一个模式留下的树。
+ */
+function switchMode(mode, opts) {
+  const options = opts || {}
+  state.mode = mode
+  document.body.dataset.mode = mode
+
+  dom.modeSwitch.querySelectorAll('.seg-btn').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.mode === mode)
+  })
+
+  // 输出面板是共用的，切模式必须清干净
+  dom.viewTree.textContent = ''
+  clearText()
+  dom.output.classList.remove('has-content')
+  rendered.tree = null
+  rendered.text = null
+  tree.clearDiffNav()
+  dom.diffPos.textContent = ''
+  dom.searchCount.textContent = ''
+  dom.search.value = ''
+
+  if (mode === 'diff') {
+    // 对比模式只有树形一个视图
+    switchView('tree')
+    updateDiffStats()
+    if (dom.inputA.value.trim() && dom.inputB.value.trim()) doDiff()
+    else setStatus('idle', t('badge.idle'), t('diff.needBoth'))
+  } else {
+    lastDiff = null
+    if (dom.input.value.trim()) doFormat()
+    else setStatus('idle', t('badge.idle'), t('status.waiting'))
+  }
+
+  // 窄屏下每个模式的默认面板不一样
+  if (isNarrow()) switchPane(mode === 'diff' ? 'diff-a' : 'input')
+
+  if (!options.silent) savePrefs()
 }
 
 /* ══ 视图切换 ═══════════════════════════════════════ */
@@ -926,7 +1188,19 @@ function switchPane(pane) {
   })
 
   // 切到输出时按需补渲染：之前它是隐藏的，虚拟滚动量不到视口高度
-  if (pane === 'output' && state.node) {
+  if (pane !== 'output') return
+
+  if (state.mode === 'diff') {
+    if (lastDiff && rendered.tree !== lastDiff.tree) {
+      tree.render(lastDiff.tree)
+      tree.setDiffPaths(lastDiff.diffPaths)
+      tree.setDiffOnly(dom.diffOnly.checked)
+      rendered.tree = lastDiff.tree
+    }
+    return
+  }
+
+  if (state.node) {
     textLineHeight = 0
     textFirst = -1
     if (state.view === 'text') paintTextRows(true)
@@ -994,6 +1268,12 @@ function fallbackCopy(text, okMessage) {
   toast(ok ? okMessage : t('toast.copyFailed'))
 }
 
+/**
+ * 对比模式下这次「打开文件」是给哪一侧的；'a' / 'b' / null（null 表示
+ * 格式化模式那个输入框）。点按钮或拖放时设定，读完即用。
+ */
+let diffUploadSide = null
+
 function loadFile(file) {
   if (!file) return
 
@@ -1024,7 +1304,32 @@ function loadFile(file) {
 
   const reader = new FileReader()
   reader.onload = async () => {
-    dom.input.value = String(reader.result)
+    const text = String(reader.result)
+    const side = diffUploadSide
+    diffUploadSide = null
+
+    if (state.mode === 'diff' && side) {
+      const el = side === 'a' ? dom.inputA : dom.inputB
+      el.value = text
+      updateDiffStats()
+
+      if (big) {
+        setStatus(
+          'busy',
+          t('badge.busy'),
+          t('status.parsing', { name: file.name }),
+        )
+        await nextFrame()
+      }
+      setBusy(false)
+
+      if (dom.inputA.value.trim() && dom.inputB.value.trim()) await doDiff()
+      else setStatus('idle', t('badge.idle'), t('diff.needBoth'))
+      toast(t('toast.loaded', { name: file.name }))
+      return
+    }
+
+    dom.input.value = text
     renderGutter(true)
     updateInputStats()
 
@@ -1042,6 +1347,7 @@ function loadFile(file) {
     toast(t('toast.loaded', { name: file.name }))
   }
   reader.onerror = () => {
+    diffUploadSide = null
     setBusy(false)
     setStatus(
       'error',
@@ -1057,7 +1363,9 @@ function loadFile(file) {
 function applyRatio(ratio) {
   const clamped = Math.min(0.85, Math.max(0.15, ratio))
   state.paneRatio = clamped
+  // 两个模式各有一个输入面板，同一时刻只显示一个，两个都设省得切模式时再算
   $('pane-input').style.flex = `1 1 ${clamped * 100}%`
+  $('pane-diff-input').style.flex = `1 1 ${clamped * 100}%`
   $('pane-output').style.flex = `1 1 ${(1 - clamped) * 100}%`
   gutterViewport = 0 // 输入面板宽高变了，缓存的可视高度作废
 }
@@ -1137,6 +1445,41 @@ const SAMPLE = `{
     { "name": "Lin", "commits": 47, "active": false, "note": null }
   ],
   "stats": { "downloads": 1048576, "rating": 4.8, "bigInt": 9007199254740993 }
+}`
+
+/**
+ * 对比模式的示例。刻意把几类差异都放进去，好让人一眼看出结构 diff 与
+ * 文本 diff 的区别：
+ *   - name 换了位置但值没变        → 不算差异（文本 diff 会报）
+ *   - settings 的键序不同          → 只算「仅写法不同」
+ *   - rating 4.8 → 4.80           → 只算「仅写法不同」
+ *   - maintainers 中间插入 Sam     → 按 name 配对，Lin 不会被算成改动
+ *   - bigInt ...993 → ...992      → 真的变了；这一处 JSON.parse 系的工具
+ *                                    会漏报，因为双精度把两个数变成同一个
+ */
+const DIFF_SAMPLE_A = `{
+  "name": "JSON Formatter",
+  "version": "1.0.0",
+  "settings": { "indent": 2, "theme": "auto", "sortKeys": false },
+  "maintainers": [
+    { "name": "Ada", "commits": 128, "active": true },
+    { "name": "Lin", "commits": 47, "active": false }
+  ],
+  "stats": { "rating": 4.8, "bigInt": 9007199254740993 },
+  "deprecated": ["oldApi"]
+}`
+
+const DIFF_SAMPLE_B = `{
+  "version": "1.1.0",
+  "name": "JSON Formatter",
+  "settings": { "theme": "dark", "sortKeys": false, "indent": 2 },
+  "maintainers": [
+    { "name": "Ada", "commits": 164, "active": true },
+    { "name": "Sam", "commits": 12, "active": true },
+    { "name": "Lin", "commits": 47, "active": false }
+  ],
+  "stats": { "rating": 4.80, "bigInt": 9007199254740992 },
+  "license": "MIT"
 }`
 
 /* ══ 事件绑定 ═══════════════════════════════════════ */
@@ -1306,6 +1649,84 @@ dom.sortKeys.addEventListener('change', () => {
 
 dom.langToggle.addEventListener('click', switchLang)
 
+/* -- 对比模式 -- */
+
+dom.modeSwitch.querySelectorAll('.seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (btn.dataset.mode !== state.mode) switchMode(btn.dataset.mode)
+  })
+})
+
+$('btn-diff-run').addEventListener('click', doDiff)
+$('diff-next').addEventListener('click', () => stepDiff(1))
+$('diff-prev').addEventListener('click', () => stepDiff(-1))
+
+dom.diffOnly.addEventListener('change', () => {
+  tree.setDiffOnly(dom.diffOnly.checked)
+})
+
+$('btn-swap').addEventListener('click', () => {
+  const a = dom.inputA.value
+  dom.inputA.value = dom.inputB.value
+  dom.inputB.value = a
+  toast(t('toast.swapped'))
+  if (dom.inputA.value.trim() && dom.inputB.value.trim()) doDiff()
+})
+
+$('btn-diff-clear').addEventListener('click', () => {
+  dom.inputA.value = ''
+  dom.inputB.value = ''
+  clearDiff()
+  setStatus('idle', t('badge.idle'), t('diff.needBoth'))
+  dom.inputA.focus()
+})
+
+$('btn-diff-sample').addEventListener('click', () => {
+  dom.inputA.value = DIFF_SAMPLE_A
+  dom.inputB.value = DIFF_SAMPLE_B
+  doDiff()
+})
+
+dom.diffFormat.addEventListener('change', () => {
+  savePrefs()
+  if (dom.inputA.value.trim() && dom.inputB.value.trim()) doDiff()
+})
+
+// 每侧一个「打开文件」，共用那个隐藏的 file input
+document.querySelectorAll('[data-upload-side]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    diffUploadSide = btn.dataset.uploadSide
+    dom.fileInput.click()
+  })
+})
+
+/**
+ * A/B 两侧改动后自动重比，防抖。
+ * 对比要解析两侧，成本约是格式化的两倍，所以阈值取两侧长度之和。
+ */
+let diffDebounce = 0
+;[dom.inputA, dom.inputB].forEach((el) => {
+  el.addEventListener('input', () => {
+    updateDiffStats()
+    clearTimeout(diffDebounce)
+    if (!dom.inputA.value.trim() || !dom.inputB.value.trim()) return
+    const total = dom.inputA.value.length + dom.inputB.value.length
+    diffDebounce = setTimeout(doDiff, total > 200000 ? 800 : 300)
+  })
+})
+
+// 拖放文件到某一侧
+;[dom.inputA, dom.inputB].forEach((el) => {
+  el.addEventListener('dragover', (event) => event.preventDefault())
+  el.addEventListener('drop', (event) => {
+    event.preventDefault()
+    const file = event.dataTransfer.files && event.dataTransfer.files[0]
+    if (!file) return
+    diffUploadSide = el === dom.inputA ? 'a' : 'b'
+    loadFile(file)
+  })
+})
+
 $('theme-toggle').addEventListener('click', () => {
   const root = document.documentElement
   root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark'
@@ -1316,20 +1737,19 @@ $('theme-toggle').addEventListener('click', () => {
 // 出错时跳到对应位置并选中该字符
 dom.statusJump.addEventListener('click', () => {
   if (state.errorIndex < 0) return
-  dom.input.focus()
-  dom.input.setSelectionRange(
+  // 对比模式下错误可能在 A 或 B，parseSide 记下了是哪个框
+  const box = state.errorEl || dom.input
+  box.focus()
+  box.setSelectionRange(
     state.errorIndex,
-    Math.min(state.errorIndex + 1, dom.input.value.length),
+    Math.min(state.errorIndex + 1, box.value.length),
   )
 
   // 让出错行大致居中
-  const before = dom.input.value.slice(0, state.errorIndex).split('\n').length
-  const lineHeight = parseFloat(getComputedStyle(dom.input).lineHeight) || 20
-  dom.input.scrollTop = Math.max(
-    0,
-    (before - 1) * lineHeight - dom.input.clientHeight / 2,
-  )
-  dom.gutter.scrollTop = dom.input.scrollTop
+  const before = box.value.slice(0, state.errorIndex).split('\n').length
+  const lineHeight = parseFloat(getComputedStyle(box).lineHeight) || 20
+  box.scrollTop = Math.max(0, (before - 1) * lineHeight - box.clientHeight / 2)
+  if (box === dom.input) dom.gutter.scrollTop = box.scrollTop
 })
 
 /* -- 输入：防抖自动格式化 -- */
@@ -1399,9 +1819,11 @@ document.addEventListener('keydown', (event) => {
   switch (event.key) {
     case 'Enter':
       event.preventDefault()
-      doFormat()
+      if (state.mode === 'diff') doDiff()
+      else doFormat()
       break
     case 'm':
+      if (state.mode === 'diff') break // 对比模式没有压缩
       event.preventDefault()
       doMinify()
       break
@@ -1413,6 +1835,7 @@ document.addEventListener('keydown', (event) => {
       }
       break
     case 's':
+      if (state.mode === 'diff') break // 对比模式没有可下载的输出
       event.preventDefault()
       $('btn-download').click()
       break
@@ -1428,4 +1851,7 @@ if (state.paneRatio === undefined) applyRatio(0.5)
 initSplitter()
 renderGutter()
 updateInputStats()
-dom.input.focus()
+// 模式放最后：switchMode 会触发解析与渲染，得等上面都就绪
+if (savedMode) switchMode(savedMode, { silent: true })
+if (state.mode === 'diff') dom.inputA.focus()
+else dom.input.focus()

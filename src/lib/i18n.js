@@ -149,6 +149,52 @@ const dict = {
     'stats.input': '{lines} 行 · {chars} 字符 · {size}',
     'stats.output':
       '{size} · 深度 {depth} · 对象 {objects} · 数组 {arrays} · 键 {keys} · 字符串 {strings} · 数字 {numbers} · 布尔 {booleans} · null {nulls}',
+
+    'a11y.outFormat': '输出格式',
+
+    /* 树形视图内部（tree.js 运行时生成，语言切换后需要重画） */
+    'tree.keys': ' {n} 个键 ',
+    'tree.items': ' {n} 项 ',
+    'tree.copyPath': '复制路径',
+    'tree.more': '显示更多（还有 {n} 条）',
+
+    /* 对比模式 */
+    'mode.format': '格式化',
+    'mode.format.title': '格式化 / 校验单份内容',
+    'mode.diff': '对比',
+    'mode.diff.title': '比较两份内容的结构差异',
+    'pane.inputA': '原内容',
+    'pane.inputB': '新内容',
+    'pane.diffResult': '差异',
+    'tab.diff': '差异树',
+    'btn.diffPrev': '上一个差异',
+    'btn.diffNext': '下一个差异',
+    'btn.diffOnly': '只看差异',
+    'btn.diffOnly.title': '隐藏没有差异的部分',
+    'btn.swap': '交换',
+    'btn.swap.title': '交换两侧内容',
+    'diff.was': '（原 {what}）',
+    'diff.placeholderA': '把原内容贴在这里',
+    'diff.placeholderB': '把新内容贴在这里',
+    'diff.hint': '两侧都填好后点「对比」。JSON 与 YAML 可以混着比。',
+    'diff.identical': '两侧结构完全相同',
+    'diff.identicalFormat': '两侧数据相同，只有写法不同（{n} 处）',
+    'diff.count': '{n} 处差异',
+    'diff.summary': '新增 {added} · 删除 {removed} · 修改 {changed}',
+    'diff.summaryFormat': '{base} · 仅写法不同 {format}',
+    'diff.degraded':
+      '有 {n} 个超大数组改按位置比对，插入或删除可能被算成多处改动',
+    'diff.needBoth': '两侧都要有内容才能对比',
+    'diff.errorA': '原内容解析失败：{msg}',
+    'diff.errorB': '新内容解析失败：{msg}',
+    'diff.jumpHint': '第 {i} / {n} 处',
+    'diff.noDiffToJump': '没有差异可跳转',
+    'badge.diff': '对比',
+    'badge.same': '相同',
+    'placeholder.diffTitle': '两侧内容的差异会显示在这里。',
+    'placeholder.diffHint':
+      '按结构比较而不是按行比较，所以键序和缩进不同不会被当成差异。',
+    'toast.swapped': '已交换两侧内容',
   },
 
   en: {
@@ -228,6 +274,7 @@ const dict = {
       '{format} syntax valid · depth {depth} · {objects} objects · {arrays} arrays · {keys} keys',
     'status.minified': '{before} → {after}, {percent}% smaller',
     'status.repaired': 'Fixed {n} issues: {detail}',
+    'status.repaired.one': 'Fixed {n} issue: {detail}',
     'status.noRepairNeeded': 'Nothing needed repairing',
     'status.tooLarge': '{size} exceeds the {limit} limit',
     'status.readFailed': 'Could not read {name}',
@@ -270,6 +317,57 @@ const dict = {
     'stats.input': '{lines} lines · {chars} chars · {size}',
     'stats.output':
       '{size} · depth {depth} · objects {objects} · arrays {arrays} · keys {keys} · strings {strings} · numbers {numbers} · booleans {booleans} · null {nulls}',
+
+    'a11y.outFormat': 'Output format',
+
+    /* 树形视图内部 */
+    'tree.keys': ' {n} keys ',
+    'tree.keys.one': ' {n} key ',
+    'tree.items': ' {n} items ',
+    'tree.items.one': ' {n} item ',
+    'tree.copyPath': 'Copy path',
+    'tree.more': 'Show more ({n} left)',
+
+    /* 对比模式 */
+    'mode.format': 'Format',
+    'mode.format.title': 'Format and validate a single document',
+    'mode.diff': 'Compare',
+    'mode.diff.title': 'Compare the structure of two documents',
+    'pane.inputA': 'Original',
+    'pane.inputB': 'Changed',
+    'pane.diffResult': 'Diff',
+    'tab.diff': 'Diff tree',
+    'btn.diffPrev': 'Previous difference',
+    'btn.diffNext': 'Next difference',
+    'btn.diffOnly': 'Differences only',
+    'btn.diffOnly.title': 'Hide everything that matches',
+    'btn.swap': 'Swap',
+    'btn.swap.title': 'Swap the two sides',
+    'diff.was': ' (was {what})',
+    'diff.placeholderA': 'Paste the original here',
+    'diff.placeholderB': 'Paste the changed version here',
+    'diff.hint':
+      'Fill both sides, then hit Compare. You can mix JSON and YAML.',
+    'diff.identical': 'Both sides are structurally identical',
+    'diff.identicalFormat':
+      'Same data on both sides — only the notation differs ({n})',
+    'diff.count': '{n} differences',
+    'diff.count.one': '{n} difference',
+    'diff.summary': '{added} added · {removed} removed · {changed} changed',
+    'diff.summaryFormat': '{base} · {format} notation-only',
+    'diff.degraded':
+      '{n} very large arrays were compared by position — inserts and deletes may show up as several changes',
+    'diff.needBoth': 'Both sides need content before comparing',
+    'diff.errorA': 'Original failed to parse: {msg}',
+    'diff.errorB': 'Changed version failed to parse: {msg}',
+    'diff.jumpHint': '{i} of {n}',
+    'diff.noDiffToJump': 'No differences to jump to',
+    'badge.diff': 'Diff',
+    'badge.same': 'Same',
+    'placeholder.diffTitle': 'Differences between the two sides show up here.',
+    'placeholder.diffHint':
+      'Compared by structure rather than line by line, so a different key order or indentation is not treated as a difference.',
+    'toast.swapped': 'Swapped the two sides',
   },
 }
 
@@ -317,10 +415,20 @@ export function nextLang() {
 /**
  * 取词条。缺词时回退到中文，再退到 key 本身 ——
  * 宁可显示一个眼熟的 key，也不要显示空白让人以为坏了。
+ *
+ * 计数词条可以另给一条 `<key>.one`，当 vars.n 为 1 时优先用它。
+ * 中文不分单复数所以用不上，但英文的「1 keys」很扎眼，这条是为它准备的。
+ *
  * @param {object} [vars] 插值参数，词条里写 {name}
  */
 export function t(key, vars) {
-  const s = dict[current][key] ?? dict['zh-CN'][key] ?? key
+  const table = dict[current]
+  const one = vars && vars.n === 1 ? key + '.one' : null
+  const s =
+    (one && (table[one] ?? dict['zh-CN'][one])) ??
+    table[key] ??
+    dict['zh-CN'][key] ??
+    key
   if (!vars) return s
   return s.replace(/\{(\w+)\}/g, (m, name) =>
     vars[name] === undefined ? m : String(vars[name]),

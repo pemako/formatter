@@ -6,6 +6,7 @@ import { beforeAll } from 'vitest'
 import { test, eq, ok } from './helpers.js'
 import { parse } from '../src/lib/parser.js'
 import { TreeView, pathToString } from '../src/lib/tree.js'
+import { diff } from '../src/lib/diff.js'
 
 // jsdom 没实现 scrollIntoView，补个空桩；滚动行为不在本文件的测试范围
 beforeAll(() => {
@@ -318,14 +319,10 @@ test('子节点数量正确显示', () => {
   const arrCount = container.querySelector(
     '[data-path="$.arr"] .node-count',
   ).textContent
-  ok(
-    objCount.includes('3') && objCount.includes('键'),
-    `对象应报 3 个键，实际「${objCount}」`,
-  )
-  ok(
-    arrCount.includes('2') && arrCount.includes('项'),
-    `数组应报 2 项，实际「${arrCount}」`,
-  )
+  // 只断言数字：单位词走 i18n，测试环境的语言取决于 navigator.language，
+  // 断言具体译文会让这条用例跟着语言环境飘
+  ok(objCount.includes('3'), `对象应报 3，实际「${objCount}」`)
+  ok(arrCount.includes('2'), `数组应报 2，实际「${arrCount}」`)
 })
 
 /* ══ 搜索 ═══════════════════════════════════════════ */
@@ -546,4 +543,149 @@ test('重复键各自独立成行', () => {
     (n) => n.textContent,
   )
   eq(JSON.stringify(values), JSON.stringify(['1', '2']))
+})
+
+/* ══ 差异树渲染 ═════════════════════════════════════ */
+
+/** 挂一棵 diff 合并树。 */
+function mountDiff(jsonA, jsonB) {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const view = new TreeView(container, {})
+  const r = diff(parse(jsonA).value, parse(jsonB).value)
+  view.render(r.tree)
+  view.setDiffPaths(r.diffPaths)
+  return { view, container, result: r }
+}
+
+const at = (container, path) => container.querySelector(`[data-path="${path}"]`)
+
+test('差异状态写进 data-diff 供 CSS 上色', () => {
+  const { container } = mountDiff(
+    '{"same":1,"gone":2,"mod":3}',
+    '{"same":1,"mod":9,"fresh":4}',
+  )
+  eq(at(container, '$.same').dataset.diff, 'same')
+  eq(at(container, '$.gone').dataset.diff, 'removed')
+  eq(at(container, '$.mod').dataset.diff, 'changed')
+  eq(at(container, '$.fresh').dataset.diff, 'added')
+})
+
+test('有差异的节点标 data-hasdiff，无差异的不标', () => {
+  const { container } = mountDiff('{"a":1,"b":2}', '{"a":1,"b":9}')
+  ok(!at(container, '$.a').dataset.hasdiff, '无差异的不该标')
+  eq(at(container, '$.b').dataset.hasdiff, '1')
+})
+
+test('值变化渲染成「旧 → 新」，node-value 留在新值上', () => {
+  const { container } = mountDiff('{"a":1}', '{"a":2}')
+  const row = at(container, '$.a').querySelector(':scope > .node-row')
+  eq(row.querySelector('.diff-old').textContent, '1')
+  eq(row.querySelector('.diff-arrow').textContent, '→')
+  // 搜索高亮按 .node-value 找目标，所以新值必须带这个类
+  eq(row.querySelector('.node-value').textContent, '2')
+})
+
+test('类型变化也能显示两侧', () => {
+  const { container } = mountDiff('{"a":"1"}', '{"a":1}')
+  const row = at(container, '$.a').querySelector(':scope > .node-row')
+  eq(row.querySelector('.diff-old').textContent, '"1"')
+  eq(row.querySelector('.node-value').textContent, '1')
+})
+
+test('容器换类型时标出原来是什么', () => {
+  const { container } = mountDiff('{"a":{"x":1}}', '{"a":[1]}')
+  const was = at(container, '$.a').querySelector(':scope > .node-row .diff-was')
+  ok(was, '应有 diff-was 标记')
+  ok(
+    was.textContent.includes('{'),
+    `应提示原为对象，实际「${was.textContent}」`,
+  )
+})
+
+test('自动展开到有差异的深层节点，而不是只展开两层', () => {
+  // 差异藏在第 5 层：按深度展开根本看不到，按 hasDiff 才能自动铺开
+  const deep = (v) => `{"l1":{"l2":{"l3":{"l4":{"l5":${v}}}}}}`
+  const { container } = mountDiff(deep(1), deep(2))
+  const target = at(container, '$.l1.l2.l3.l4.l5')
+  ok(target, '深层差异节点应已渲染出来')
+  eq(target.dataset.diff, 'changed')
+  // 沿途的祖先都不该是折叠状态
+  for (const p of ['$.l1', '$.l1.l2', '$.l1.l2.l3', '$.l1.l2.l3.l4']) {
+    ok(!at(container, p).classList.contains('is-collapsed'), `${p} 应展开`)
+  }
+})
+
+test('无差异的分支保持折叠，不白建 DOM', () => {
+  const { container } = mountDiff(
+    '{"quiet":{"a":1,"b":2},"loud":{"c":1}}',
+    '{"quiet":{"a":1,"b":2},"loud":{"c":9}}',
+  )
+  ok(
+    at(container, '$.quiet').classList.contains('is-collapsed'),
+    '无差异的分支应折叠',
+  )
+  ok(
+    !at(container, '$.loud').classList.contains('is-collapsed'),
+    '有差异的分支应展开',
+  )
+})
+
+test('stepDiff 沿 diffPaths 循环跳转', () => {
+  const { view, result } = mountDiff('{"a":1,"b":2}', '{"a":9,"b":8}')
+  eq(result.diffPaths.length, 2)
+  eq(view.stepDiff(1), 0)
+  eq(view.stepDiff(1), 1)
+  eq(view.stepDiff(1), 0, '应绕回第一处')
+  eq(view.stepDiff(-1), 1, '反向应绕到最后一处')
+})
+
+test('stepDiff 给当前差异加标记，且只有一个', () => {
+  const { view, container } = mountDiff('{"a":1,"b":2}', '{"a":9,"b":8}')
+  view.stepDiff(1)
+  view.stepDiff(1)
+  const marked = container.querySelectorAll('.node.is-current-diff')
+  eq(marked.length, 1, '当前差异标记应唯一')
+})
+
+test('没有差异时 stepDiff 返回 -1 而不是抛错', () => {
+  const { view } = mountDiff('{"a":1}', '{"a":1}')
+  eq(view.stepDiff(1), -1)
+})
+
+test('stepDiff 能跳到折叠着的差异', () => {
+  // 差异极多时自动展开会被预算截断，跳转仍要能把目标展开出来
+  const { view, container } = mountDiff(
+    '{"o":{"deep":{"x":1}}}',
+    '{"o":{"deep":{"x":2}}}',
+  )
+  view.collapseAll() // 先全折起来
+  view.setDiffPaths([['o', 'deep', 'x']])
+  view.stepDiff(1)
+  const target = at(container, '$.o.deep.x')
+  ok(target, '折叠状态下也应能跳到并渲染出目标')
+})
+
+test('setDiffOnly 只切类名，不重建 DOM', () => {
+  const { view, container } = mountDiff('{"a":1,"b":2}', '{"a":9,"b":2}')
+  const before = container.querySelectorAll('.node').length
+  view.setDiffOnly(true)
+  ok(container.classList.contains('is-diff-only'))
+  eq(container.querySelectorAll('.node').length, before, '不该重建 DOM')
+  view.setDiffOnly(false)
+  ok(!container.classList.contains('is-diff-only'))
+})
+
+test('render 会清掉上一次的差异跳转状态', () => {
+  const { view } = mountDiff('{"a":1}', '{"a":2}')
+  view.stepDiff(1)
+  view.render(parse('{"a":1}').value)
+  eq(view.stepDiff(1), -1, 'render 后不该还留着旧的 diffPaths')
+})
+
+test('普通（非 diff）渲染不受影响，仍按深度展开两层', () => {
+  const { container } = mount('{"l1":{"l2":{"l3":{"l4":1}}}}')
+  ok(!at(container, '$.l1').classList.contains('is-collapsed'), 'l1 应展开')
+  ok(at(container, '$.l1.l2').classList.contains('is-collapsed'), 'l2 应折叠')
+  ok(!at(container, '$.l1').dataset.diff, '非 diff 渲染不该有 data-diff')
 })

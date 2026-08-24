@@ -21,11 +21,14 @@ beforeAll(async () => {
   localStorage.setItem('formatter-lang', 'zh-CN')
 
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')
-  const bodyMatch = /<body>([\s\S]*)<\/body>/.exec(html)
+  // <body> 带属性（data-mode），所以要允许属性部分
+  const bodyMatch = /<body[^>]*>([\s\S]*)<\/body>/.exec(html)
   document.body.innerHTML = bodyMatch[1].replace(
     /<script[\s\S]*?<\/script>/g,
     '',
   )
+  // app.js 靠 body 上的 data-mode 决定显示哪个模式，innerHTML 不带过来
+  document.body.dataset.mode = 'format'
 
   // jsdom 缺的几个浏览器 API。matchMedia 必须无条件覆盖：
   // 它存在但调用会抛，而 app.js 在 loadPrefs 里就会用到。
@@ -781,4 +784,191 @@ test('空对象与空数组', () => {
     run('{"a":{},"b":[]}', { inFormat: 'json', outFormat: 'yaml' }),
     'a: {}\nb: []',
   )
+})
+
+/* ══ 13. 对比模式 ════════════════════════════════════ */
+
+const clickMode = (mode) => {
+  document
+    .querySelector(`#mode-switch .seg-btn[data-mode="${mode}"]`)
+    .dispatchEvent(new Event('click', { bubbles: true }))
+}
+
+/** 填两侧并对比，返回状态栏。 */
+function runDiff(a, b) {
+  clickMode('diff')
+  $('input-a').value = a
+  $('input-b').value = b
+  click('btn-diff-run')
+  return status()
+}
+
+/** 差异树里某个路径的 data-diff。 */
+const diffAt = (jsonPath) => {
+  const el = document.querySelector(`#view-tree [data-path="${jsonPath}"]`)
+  return el ? el.dataset.diff : null
+}
+
+test('切到对比模式：换掉输入面板，藏掉格式化专属控件', () => {
+  clickMode('diff')
+  eq(document.body.dataset.mode, 'diff')
+  // 两个输入面板都在 DOM 里，靠 body[data-mode] 决定显示哪个
+  ok($('pane-diff-input'), '对比模式的输入面板应存在')
+  ok($('input-a') && $('input-b'), 'A/B 两个输入框应存在')
+  clickMode('format')
+  eq(document.body.dataset.mode, 'format')
+})
+
+test('两侧内容相同时报「结构相同」', () => {
+  const s = runDiff('{"a":1,"b":[1,2]}', '{"a":1,"b":[1,2]}')
+  eq(s.state, 'ok')
+  eq(s.badge, '相同')
+})
+
+test('键序不同不算差异，只报「仅写法不同」', () => {
+  const s = runDiff('{"a":1,"b":2}', '{"b":2,"a":1}')
+  eq(s.state, 'ok', '键序变化不该报成差异')
+  ok(s.message.includes('写法'), `应说明只是写法不同，实际「${s.message}」`)
+})
+
+test('真的有差异时报数量与分类', () => {
+  const s = runDiff('{"a":1,"gone":2}', '{"a":9,"fresh":3}')
+  eq(s.state, 'warn')
+  eq(s.badge, '对比')
+  ok(s.message.includes('3'), `共 3 处差异，实际「${s.message}」`)
+})
+
+test('差异树按状态给节点上标记', () => {
+  runDiff('{"same":1,"gone":2,"mod":3}', '{"same":1,"mod":9,"fresh":4}')
+  eq(diffAt('$.same'), 'same')
+  eq(diffAt('$.gone'), 'removed')
+  eq(diffAt('$.mod'), 'changed')
+  eq(diffAt('$.fresh'), 'added')
+})
+
+test('大整数精度差异不会被漏掉', () => {
+  // JSON.parse 会把这两个数变成同一个值，基于它的 diff 工具报不出来
+  const s = runDiff('{"n":9007199254740993}', '{"n":9007199254740992}')
+  eq(s.state, 'warn', '应识别为真实的值变化')
+  eq(diffAt('$.n'), 'changed')
+})
+
+test('JSON 与 YAML 可以互相比较', () => {
+  const s = runDiff('{"a":1,"b":[1,2]}', 'a: 1\nb: [1, 2]\n')
+  eq(s.state, 'ok', '等价内容跨格式比较应无差异')
+})
+
+test('一侧为空时提示要两侧都填', () => {
+  clickMode('diff')
+  $('input-a').value = '{"a":1}'
+  $('input-b').value = ''
+  click('btn-diff-run')
+  eq(status().state, 'idle')
+})
+
+test('某一侧语法错误时指明是哪一侧', () => {
+  // 用 Tab 缩进：JSON 与 YAML 都过不了。
+  // 注意 {bad} 不行 —— 那是合法的 YAML 流式映射（裸键，值为 null）
+  const bad = 'a: 1\n\tb: 2'
+  const s = runDiff('{"a":1}', bad)
+  eq(s.state, 'error')
+  ok(s.message.includes('新内容'), `应指明是新内容出错，实际「${s.message}」`)
+
+  const s2 = runDiff(bad, '{"a":1}')
+  eq(s2.state, 'error')
+  ok(s2.message.includes('原内容'), `应指明是原内容出错，实际「${s2.message}」`)
+})
+
+test('交换按钮把两侧对调并重新对比', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  click('btn-swap')
+  eq($('input-a').value, '{"a":2}')
+  eq($('input-b').value, '{"a":1}')
+})
+
+test('清空按钮清掉两侧与结果', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  click('btn-diff-clear')
+  eq($('input-a').value, '')
+  eq($('input-b').value, '')
+  eq($('view-tree').textContent, '', '差异树应被清掉')
+})
+
+test('示例按钮填入两侧并直接给出差异', () => {
+  clickMode('diff')
+  click('btn-diff-sample')
+  ok($('input-a').value.length > 0, 'A 侧应有内容')
+  ok($('input-b').value.length > 0, 'B 侧应有内容')
+  eq(status().state, 'warn', '示例刻意包含差异')
+  // 示例里 bigInt 的精度差异是重点，必须被认出来
+  eq(diffAt('$.stats.bigInt'), 'changed')
+})
+
+test('差异跳转在各处之间循环', () => {
+  runDiff('{"a":1,"b":2}', '{"a":9,"b":8}')
+  click('diff-next')
+  const first = $('diff-pos').textContent
+  ok(first.includes('1'), `应显示第 1 处，实际「${first}」`)
+  click('diff-next')
+  ok($('diff-pos').textContent.includes('2'), '应到第 2 处')
+  click('diff-next')
+  ok($('diff-pos').textContent.includes('1'), '应绕回第 1 处')
+})
+
+test('只看差异切换容器上的类名', () => {
+  runDiff('{"a":1,"b":2}', '{"a":9,"b":2}')
+  $('diff-only').checked = true
+  $('diff-only').dispatchEvent(new Event('change', { bubbles: true }))
+  ok($('view-tree').classList.contains('is-diff-only'))
+  $('diff-only').checked = false
+  $('diff-only').dispatchEvent(new Event('change', { bubbles: true }))
+  ok(!$('view-tree').classList.contains('is-diff-only'))
+})
+
+test('切回格式化模式会清掉差异树，不留上一个模式的内容', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  ok($('view-tree').textContent.length > 0, '对比后应有内容')
+  clickMode('format')
+  setInput('')
+  click('btn-format')
+  eq($('view-tree').textContent, '', '切模式后不该留着差异树')
+})
+
+test('模式选择会持久化', () => {
+  clickMode('diff')
+  const prefs = JSON.parse(localStorage.getItem('json-formatter-prefs'))
+  eq(prefs.mode, 'diff')
+  clickMode('format')
+  eq(JSON.parse(localStorage.getItem('json-formatter-prefs')).mode, 'format')
+})
+
+test('对比模式下切语言，差异文案跟着变', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
+  const en = status()
+  ok(
+    /difference/i.test(en.message),
+    `英文下应是英文文案，实际「${en.message}」`,
+  )
+  eq(en.badge, 'Diff')
+  // 树里的动态文案也要跟着换
+  $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
+  eq(status().badge, '对比')
+})
+
+test('超大数组降级时如实告知', () => {
+  const items = Array.from({ length: 2500 }, (_, i) => i).join(',')
+  const s = runDiff(`{"l":[${items}],"x":1}`, `{"l":[${items}],"x":2}`)
+  ok(
+    s.message.includes('按位置'),
+    `应说明有数组改按位置比对，实际「${s.message}」`,
+  )
+})
+
+test('aria-label 也走 i18n（没有可见文本的控件靠它读屏）', () => {
+  const seg = $('output-format')
+  eq(seg.getAttribute('aria-label'), '输出格式')
+  $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
+  eq(seg.getAttribute('aria-label'), 'Output format')
+  $('lang-toggle').dispatchEvent(new Event('click', { bubbles: true }))
 })

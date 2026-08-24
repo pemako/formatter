@@ -7,8 +7,13 @@
  *
  * 搜索走的是数据模型而不是 DOM，所以折叠着的分支同样能被搜到，
  * 命中后再按路径把祖先逐层展开。
+ *
+ * 也用来渲染 diff.js 产出的合并树：那仍是合法的节点树，只是每个节点多挂
+ * 一个 _diff。带 _diff 时本视图改变两处行为 —— 自动展开的依据从「深度」
+ * 换成「这条路径上有没有差异」，以及值变化的标量渲染成「旧 → 新」。
  */
 import { quote } from './formatter.js'
+import { t } from './i18n.js'
 
 const CHUNK = 200 // 每批渲染的子节点数
 const AUTO_EXPAND_DEPTH = 2 // 初始自动展开的层数
@@ -120,6 +125,9 @@ class TreeView {
     this.root = null
     this.matches = []
     this.matchIndex = -1
+    this.diffPaths = []
+    this.diffIndex = -1
+    this.nodesBuilt = 0
 
     // 展开/折叠、复制路径统一走事件委托，避免给每行都挂监听
     container.addEventListener('click', (event) => {
@@ -142,6 +150,8 @@ class TreeView {
   render(rootNode) {
     this.root = rootNode
     this.clearSearch()
+    this.clearDiffNav()
+    this.nodesBuilt = 0 // diff 模式下的自动展开预算计数
     this.container.textContent = ''
     this.container.appendChild(this.buildNode(rootNode, null, [], 0))
   }
@@ -159,6 +169,14 @@ class TreeView {
     wrap._node = node
     wrap._path = path
     wrap._depth = depth
+
+    // diff 标注：status 交给 CSS 上色，hasDiff 供「只看差异」过滤与自动展开用
+    const d = node._diff
+    if (d) {
+      wrap.dataset.diff = d.status
+      if (d.hasDiff) wrap.dataset.hasdiff = '1'
+      this.nodesBuilt++
+    }
 
     const row = el('div', 'node-row')
 
@@ -190,41 +208,73 @@ class TreeView {
           el(
             'span',
             'node-count',
-            node.t === 'object' ? ` ${n} 个键 ` : ` ${n} 项 `,
+            node.t === 'object'
+              ? t('tree.keys', { n })
+              : t('tree.items', { n }),
           ),
         )
         row.appendChild(el('span', 'node-preview', preview(node)))
         row.appendChild(el('span', 'tok-punct node-close', close))
+      }
+      // 容器换了类型（对象变数组之类）时标出原来是什么，
+      // 否则行上只剩新类型的括号，看不出变化在哪
+      if (d && d.status === 'changed' && d.a) {
+        row.appendChild(
+          el('span', 'diff-was', t('diff.was', { what: scalarText(d.a) })),
+        )
       }
     } else {
       row.appendChild(this.buildScalar(node))
     }
 
     const copyBtn = el('button', 'copy-path', '⧉')
-    copyBtn.title = '复制路径'
+    copyBtn.title = t('tree.copyPath')
     row.appendChild(copyBtn)
 
     wrap.appendChild(row)
 
     if (isBranch(node) && childCount(node) > 0) {
       wrap.appendChild(el('div', 'node-children'))
-      const shouldExpand = depth < AUTO_EXPAND_DEPTH
+      // diff 模式下按「这条路径有没有差异」决定展开，而不是按深度 ——
+      // 差异可能藏在很深的地方，按深度展开等于让用户自己去找。
+      // 仍受预算约束：差异极多时不能把整棵树都铺开。
+      const shouldExpand = d
+        ? d.hasDiff && this.nodesBuilt < MAX_EXPAND_NODES
+        : depth < AUTO_EXPAND_DEPTH
       if (shouldExpand) this.fill(wrap)
       else wrap.classList.add('is-collapsed')
     }
     return wrap
   }
 
+  /**
+   * 标量的显示元素。
+   *
+   * 值发生变化时渲染成「旧 → 新」。注意 .node-value 必须留在「新」那一侧：
+   * 搜索高亮与 showMatch 都是按这个类找目标的。
+   */
   buildScalar(node) {
+    const d = node._diff
+    if (d && d.status === 'changed' && d.a && !isBranch(d.a)) {
+      const wrap = el('span', 'diff-change')
+      wrap.appendChild(this.scalarSpan(d.a, 'diff-old'))
+      wrap.appendChild(el('span', 'diff-arrow', '→'))
+      wrap.appendChild(this.scalarSpan(d.b, 'node-value'))
+      return wrap
+    }
+    return this.scalarSpan(node, 'node-value')
+  }
+
+  scalarSpan(node, extra) {
     switch (node.t) {
       case 'string':
-        return el('span', 'tok-string node-value', quote(node.v))
+        return el('span', `tok-string ${extra}`, quote(node.v))
       case 'number':
-        return el('span', 'tok-number node-value', node.raw)
+        return el('span', `tok-number ${extra}`, node.raw)
       case 'bool':
-        return el('span', 'tok-bool node-value', node.v ? 'true' : 'false')
+        return el('span', `tok-bool ${extra}`, node.v ? 'true' : 'false')
       default:
-        return el('span', 'tok-null node-value', 'null')
+        return el('span', `tok-null ${extra}`, 'null')
     }
   }
 
@@ -258,7 +308,7 @@ class TreeView {
       const more = el(
         'button',
         'btn more-btn',
-        `显示更多（还有 ${total - end} 条）`,
+        t('tree.more', { n: total - end }),
       )
       more.addEventListener('click', () => this.fill(nodeEl))
       box.appendChild(more)
@@ -353,6 +403,8 @@ class TreeView {
     if (!this.root) return
 
     this.clearSearch()
+    this.clearDiffNav()
+    this.nodesBuilt = 0
     this.container.textContent = ''
     // depth 传 AUTO_EXPAND_DEPTH，让 buildNode 里的自动展开判断直接不成立，
     // 于是根的子节点只建壳、不填充 —— 这才是真正的「全部折叠」
@@ -490,6 +542,47 @@ class TreeView {
     if (nodeEl.querySelector(':scope > .node-children'))
       this.toggle(nodeEl, false)
     return nodeEl
+  }
+
+  /* -- 差异跳转 -- */
+
+  /**
+   * 交给视图一份「有差异的路径」列表（diff() 的 diffPaths），
+   * 之后 stepDiff 就能沿着它跳。路径复用 reveal，所以折叠着的差异也能跳到。
+   */
+  setDiffPaths(paths) {
+    this.diffPaths = paths || []
+    this.diffIndex = -1
+  }
+
+  clearDiffNav() {
+    this.diffPaths = []
+    this.diffIndex = -1
+  }
+
+  /** 跳到第 delta 步之后的差异（delta 为 +1 / -1），返回当前序号。 */
+  stepDiff(delta) {
+    if (!this.diffPaths || !this.diffPaths.length) return -1
+
+    const n = this.diffPaths.length
+    this.diffIndex = (this.diffIndex + delta + n) % n
+
+    const nodeEl = this.reveal(this.diffPaths[this.diffIndex])
+    if (nodeEl) {
+      this.container
+        .querySelectorAll('.node.is-current-diff')
+        .forEach((el2) => el2.classList.remove('is-current-diff'))
+      nodeEl.classList.add('is-current-diff')
+      nodeEl
+        .querySelector(':scope > .node-row')
+        .scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }
+    return this.diffIndex
+  }
+
+  /** 「只看差异」：靠 CSS 过滤，不重建 DOM。 */
+  setDiffOnly(on) {
+    this.container.classList.toggle('is-diff-only', !!on)
   }
 
   /** 把元素里所有匹配 needle 的片段包进 <mark>。 */

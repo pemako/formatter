@@ -11,14 +11,37 @@
       content="在线 JSON 与 YAML 格式化、校验、压缩、树形浏览与互相转换工具。"
     />
   </head>
-  <body>
+  <body data-mode="format">
     <header class="topbar">
       <div class="brand">
         <span class="brand-mark">{ }</span>
         <span class="brand-name">JSON / YAML Formatter</span>
       </div>
+      <!-- 模式开关：格式化单份内容，还是对比两份 -->
+      <div class="seg mode-seg" id="mode-switch" role="group">
+        <button
+          class="seg-btn is-active"
+          data-mode="format"
+          data-i18n="mode.format"
+          data-i18n-title="mode.format.title"
+        >
+          格式化
+        </button>
+        <button
+          class="seg-btn"
+          data-mode="diff"
+          data-i18n="mode.diff"
+          data-i18n-title="mode.diff.title"
+        >
+          对比
+        </button>
+      </div>
       <nav class="topbar-actions">
-        <label class="field">
+        <!--
+          缩进与排序键只影响序列化输出，对比模式直接渲染合并树、不序列化，
+          所以那边用不上 —— 一并隐掉，手机上的顶栏空间很紧。
+        -->
+        <label class="field" data-only-mode="format">
           <span data-i18n="top.indent">缩进</span>
           <select id="indent-select">
             <option value="2" selected data-i18n="top.indent.2">2 空格</option>
@@ -27,7 +50,11 @@
             <option value="tab" data-i18n="top.indent.tab">Tab</option>
           </select>
         </label>
-        <label class="switch" data-i18n-title="top.sortKeys.title">
+        <label
+          class="switch"
+          data-i18n-title="top.sortKeys.title"
+          data-only-mode="format"
+        >
           <input type="checkbox" id="sort-keys" />
           <span data-i18n="top.sortKeys">排序键</span>
         </label>
@@ -52,11 +79,13 @@
     <!--
       窄屏用的面板切换条：手机上同时显示输入与输出，两个都不够用，
       所以改成一次看一个。宽屏隐藏（见 styles.css 的 media query）。
+      对比模式下要切三处（原内容 / 新内容 / 差异），所以按模式换一套按钮。
     -->
     <div class="pane-switch" id="pane-switch" role="tablist">
       <button
         class="pane-switch-btn is-active"
         data-pane="input"
+        data-only-mode="format"
         role="tab"
         data-i18n="pane.input"
       >
@@ -65,10 +94,38 @@
       <button
         class="pane-switch-btn"
         data-pane="output"
+        data-only-mode="format"
         role="tab"
         data-i18n="pane.output"
       >
         输出
+      </button>
+      <button
+        class="pane-switch-btn is-active"
+        data-pane="diff-a"
+        data-only-mode="diff"
+        role="tab"
+        data-i18n="pane.inputA"
+      >
+        原内容
+      </button>
+      <button
+        class="pane-switch-btn"
+        data-pane="diff-b"
+        data-only-mode="diff"
+        role="tab"
+        data-i18n="pane.inputB"
+      >
+        新内容
+      </button>
+      <button
+        class="pane-switch-btn"
+        data-pane="output"
+        data-only-mode="diff"
+        role="tab"
+        data-i18n="pane.diffResult"
+      >
+        差异
       </button>
     </div>
 
@@ -163,6 +220,109 @@
         </div>
       </section>
 
+      <!-- ── 对比模式的输入面板（上下两份内容）──────────────── -->
+      <section class="pane" id="pane-diff-input">
+        <div class="pane-head">
+          <div class="pane-title">
+            <h2 data-i18n="mode.diff">对比</h2>
+            <label class="field" data-i18n-title="pane.format.title">
+              <select id="diff-format">
+                <option value="auto" selected data-i18n="pane.format.auto">
+                  自动识别
+                </option>
+                <option value="json">JSON</option>
+                <option value="yaml">YAML</option>
+              </select>
+            </label>
+          </div>
+          <div class="toolbar">
+            <button
+              class="btn btn-primary"
+              id="btn-diff-run"
+              data-i18n="mode.diff"
+              data-i18n-title="mode.diff.title"
+            >
+              对比
+            </button>
+            <button
+              class="btn"
+              id="btn-swap"
+              data-i18n="btn.swap"
+              data-i18n-title="btn.swap.title"
+            >
+              交换
+            </button>
+            <span class="toolbar-sep"></span>
+            <button class="btn" id="btn-diff-sample" data-i18n="btn.sample">
+              示例
+            </button>
+            <button
+              class="btn btn-danger"
+              id="btn-diff-clear"
+              data-i18n="btn.clear"
+            >
+              清空
+            </button>
+          </div>
+        </div>
+
+        <!--
+          A/B 两个输入框不带行号槽：行号要虚拟滚动才不卡（见 app.js 的
+          paintGutter），为两个只用来贴内容的框再各配一套不值得。
+          出错位置由状态栏报行列号。
+        -->
+        <div class="diff-inputs" id="diff-inputs">
+          <div class="diff-side" data-side="a">
+            <div class="diff-side-head">
+              <span class="diff-side-label" data-i18n="pane.inputA">
+                原内容
+              </span>
+              <button
+                class="btn btn-sm"
+                data-upload-side="a"
+                data-i18n="btn.upload"
+              >
+                打开文件
+              </button>
+            </div>
+            <textarea
+              id="input-a"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+              wrap="off"
+              data-i18n-placeholder="diff.placeholderA"
+            ></textarea>
+          </div>
+          <div class="diff-side" data-side="b">
+            <div class="diff-side-head">
+              <span class="diff-side-label" data-i18n="pane.inputB">
+                新内容
+              </span>
+              <button
+                class="btn btn-sm"
+                data-upload-side="b"
+                data-i18n="btn.upload"
+              >
+                打开文件
+              </button>
+            </div>
+            <textarea
+              id="input-b"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+              wrap="off"
+              data-i18n-placeholder="diff.placeholderB"
+            ></textarea>
+          </div>
+        </div>
+
+        <div class="pane-foot">
+          <span id="diff-stats" class="stats"></span>
+        </div>
+      </section>
+
       <div
         class="splitter"
         id="splitter"
@@ -174,7 +334,7 @@
       <!-- ── 输出面板 ───────────────────────────────────────── -->
       <section class="pane" id="pane-output">
         <div class="pane-head">
-          <div class="tabs" role="tablist">
+          <div class="tabs" role="tablist" data-only-mode="format">
             <button
               class="tab is-active"
               data-view="tree"
@@ -192,15 +352,44 @@
               文本
             </button>
           </div>
+          <!-- 对比模式只有差异树一个视图，所以给个静态标题而不是可点的 tab -->
+          <div class="tabs" data-only-mode="diff">
+            <span class="tab is-active is-static" data-i18n="tab.diff">
+              差异树
+            </span>
+          </div>
           <div class="toolbar">
             <div
               class="seg"
               id="output-format"
               role="group"
-              aria-label="输出格式"
+              data-i18n-aria="a11y.outFormat"
+              data-only-mode="format"
             >
               <button class="seg-btn is-active" data-format="json">JSON</button>
               <button class="seg-btn" data-format="yaml">YAML</button>
+            </div>
+            <!-- 差异跳转：大文件里两三处差异，没有跳转就只能自己翻 -->
+            <div class="toolbar-group" data-only-mode="diff">
+              <button
+                class="icon-btn"
+                id="diff-prev"
+                data-i18n-title="btn.diffPrev"
+              >
+                ↑
+              </button>
+              <span class="diff-pos" id="diff-pos"></span>
+              <button
+                class="icon-btn"
+                id="diff-next"
+                data-i18n-title="btn.diffNext"
+              >
+                ↓
+              </button>
+              <label class="switch" data-i18n-title="btn.diffOnly.title">
+                <input type="checkbox" id="diff-only" />
+                <span data-i18n="btn.diffOnly">只看差异</span>
+              </label>
             </div>
             <span class="toolbar-sep"></span>
             <div class="toolbar-group" data-only-view="tree">
@@ -212,10 +401,14 @@
               </button>
             </div>
             <span class="toolbar-sep" data-only-view="tree"></span>
-            <button class="btn" id="btn-copy" data-i18n="btn.copy">复制</button>
-            <button class="btn" id="btn-download" data-i18n="btn.download">
-              下载
-            </button>
+            <div class="toolbar-group" data-only-mode="format">
+              <button class="btn" id="btn-copy" data-i18n="btn.copy">
+                复制
+              </button>
+              <button class="btn" id="btn-download" data-i18n="btn.download">
+                下载
+              </button>
+            </div>
           </div>
         </div>
 
@@ -254,16 +447,31 @@
             id="view-text"
           ><div class="text-sizer" id="text-sizer"></div><code id="output-code"></code></pre>
           <div class="placeholder" id="placeholder">
-            <p>
-              <strong data-i18n="placeholder.title"
-                >格式化后的结果会显示在这里。</strong
-              >
-            </p>
-            <!-- hint 里含 <kbd> 标签，所以走 data-i18n-html 由 JS 插入 -->
-            <p data-i18n-html="placeholder.hint"></p>
-            <p data-i18n="placeholder.convert">
-              输出格式可在右上角切换，两种格式可以互相转换。
-            </p>
+            <div data-only-mode="format">
+              <p>
+                <strong data-i18n="placeholder.title"
+                  >格式化后的结果会显示在这里。</strong
+                >
+              </p>
+              <!-- hint 里含 <kbd> 标签，所以走 data-i18n-html 由 JS 插入 -->
+              <p data-i18n-html="placeholder.hint"></p>
+              <p data-i18n="placeholder.convert">
+                输出格式可在右上角切换，两种格式可以互相转换。
+              </p>
+            </div>
+            <div data-only-mode="diff">
+              <p>
+                <strong data-i18n="placeholder.diffTitle"
+                  >两侧内容的差异会显示在这里。</strong
+                >
+              </p>
+              <p data-i18n="placeholder.diffHint">
+                按结构比较而不是按行比较，所以键序和缩进不同不会被当成差异。
+              </p>
+              <p data-i18n="diff.hint">
+                两侧都填好后点「对比」。JSON 与 YAML 可以混着比。
+              </p>
+            </div>
           </div>
         </div>
 
