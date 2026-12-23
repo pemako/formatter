@@ -1180,9 +1180,65 @@ test('文本视图里的差异跳转与树形共用同一套序号', () => {
   clickDiffTab('text')
   click('diff-next')
   const textLabel = $('diff-pos').textContent
-  // 两边的 n 必须一致（i 可能因各自游标不同）
+  // 两边的 n 必须一致
   const n = (s) => s.replace(/^\D*\d+\D+/, '')
   eq(n(textLabel), n(treeLabel), `总数应一致：${treeLabel} / ${textLabel}`)
+})
+
+test('初始状态先点上一个差异跳到最后一处', () => {
+  runDiff('{"a":1,"b":2,"c":3}', '{"a":9,"b":8,"c":7}')
+  clickDiffTab('tree')
+  click('diff-prev')
+  ok(
+    /3\s*\/\s*3/.test($('diff-pos').textContent),
+    `应显示第 3 / 3 处，实际「${$('diff-pos').textContent}」`,
+  )
+  click('diff-next')
+  ok(
+    /1\s*\/\s*3/.test($('diff-pos').textContent),
+    `再点下一个应回到第 1 / 3 处，实际「${$('diff-pos').textContent}」`,
+  )
+})
+
+test('切视图时差异游标与当前高亮保持同步', () => {
+  runDiff('{"a":1,"b":2,"c":3}', '{"a":9,"b":8,"c":7}')
+  clickDiffTab('text')
+  click('diff-next')
+  click('diff-next')
+  ok(
+    /2\s*\/\s*3/.test($('diff-pos').textContent),
+    `文本视图应到第 2 / 3 处，实际「${$('diff-pos').textContent}」`,
+  )
+
+  clickDiffTab('tree')
+  const marked = document.querySelector('#view-tree .node.is-current-diff')
+  eq(marked && marked.dataset.path, '$.b', '切到树形应高亮当前那一处')
+  click('diff-next')
+  ok(
+    /3\s*\/\s*3/.test($('diff-pos').textContent),
+    `树形继续下一个应到第 3 / 3 处，实际「${$('diff-pos').textContent}」`,
+  )
+
+  // 反方向：树跳到第 2 处后切回文本，序号不变且仍能继续往下
+  runDiff('{"a":1,"b":2,"c":3}', '{"a":9,"b":8,"c":7}')
+  clickDiffTab('tree')
+  click('diff-next')
+  click('diff-next')
+  clickDiffTab('text')
+  ok(
+    /2\s*\/\s*3/.test($('diff-pos').textContent),
+    `切到文本序号不该跳回，实际「${$('diff-pos').textContent}」`,
+  )
+  eq(
+    $('output-code').querySelectorAll('.dl.is-current').length,
+    1,
+    '切到文本应标出当前那一行',
+  )
+  click('diff-next')
+  ok(
+    /3\s*\/\s*3/.test($('diff-pos').textContent),
+    `文本继续下一个应到第 3 / 3 处，实际「${$('diff-pos').textContent}」`,
+  )
 })
 
 test('复制与下载在对比模式导出 diff 文本', () => {
@@ -1428,4 +1484,72 @@ test('分栏开关只在文本视图出现', () => {
   clickMode('diff')
   const label = $('diff-split').closest('label')
   eq(label.dataset.onlyView, 'text', '应标记为只在文本视图显示')
+})
+
+test('退出分栏对比后，格式化文本视图不带 is-split 且虚拟滚动恢复', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  clickDiffTab('text')
+  setSwitch('diff-split', true)
+  ok($('output-code').classList.contains('is-split'))
+
+  clickMode('format')
+  setInput('{"x":1}')
+  click('btn-format')
+  clickTab('text')
+
+  ok(
+    !$('output-code').classList.contains('is-split'),
+    '格式化文本视图不该残留 is-split',
+  )
+  ok($('text-sizer').style.height !== '', '虚拟滚动应恢复，撑高块高度要设回来')
+  ok($('output-code').textContent.includes('"x"'), '应显示格式化后的内容')
+  setSwitch('diff-split', false)
+})
+
+test('分栏截断后跳到看不见的差异会给出提示', () => {
+  const base = Object.fromEntries(
+    Array.from({ length: 4200 }, (_, i) => [`k${i}`, i]),
+  )
+  const changed = { ...base, k4199: 9999 }
+  runDiff(JSON.stringify(base), JSON.stringify(changed))
+  clickDiffTab('text')
+  setSwitch('diff-split', true)
+
+  click('diff-next')
+  ok(
+    $('toast').textContent.includes('只看差异'),
+    `目标被截断时应提示收窄范围，实际「${$('toast').textContent}」`,
+  )
+  ok(
+    /1\s*\/\s*1/.test($('diff-pos').textContent),
+    `位置说明仍应显示第 1 / 1 处，实际「${$('diff-pos').textContent}」`,
+  )
+  eq(
+    $('output-code').querySelectorAll('.dl.is-current').length,
+    0,
+    '看不见的目标不该标在当前行上',
+  )
+  setSwitch('diff-split', false)
+})
+
+test('对比模式下 Ctrl+S 也触发下载', () => {
+  runDiff('{"a":1}', '{"a":2}')
+  let name = ''
+  const orig = window.HTMLAnchorElement.prototype.click
+  window.HTMLAnchorElement.prototype.click = function () {
+    name = this.download
+  }
+  try {
+    const event = new window.KeyboardEvent('keydown', {
+      key: 's',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    document.dispatchEvent(event)
+    ok(event.defaultPrevented, '快捷键应拦截浏览器默认保存')
+  } finally {
+    window.HTMLAnchorElement.prototype.click = orig
+  }
+  eq(name, 'diff.diff', '对比模式应下载 diff 文本')
 })

@@ -191,6 +191,8 @@ const dict = {
     'diff.errorA': '原内容解析失败：{msg}',
     'diff.errorB': '新内容解析失败：{msg}',
     'diff.jumpHint': '第 {i} / {n} 处',
+    'diff.jumpHidden':
+      '这一处不在当前显示的范围内，用「只看差异」收窄范围后再跳转',
     'diff.noDiffToJump': '没有差异可跳转',
     'diff.splitTruncated': '⋯ 还有 {n} 行未显示，用「只看差异」收窄范围',
     'badge.diff': '对比',
@@ -369,6 +371,8 @@ const dict = {
     'diff.errorA': 'Original failed to parse: {msg}',
     'diff.errorB': 'Changed version failed to parse: {msg}',
     'diff.jumpHint': '{i} of {n}',
+    'diff.jumpHidden':
+      'This difference is outside the rows currently shown — use "Differences only" to narrow it down',
     'diff.noDiffToJump': 'No differences to jump to',
     'diff.splitTruncated':
       '⋯ {n} more rows not shown — use "Differences only" to narrow it down',
