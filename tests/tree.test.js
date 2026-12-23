@@ -640,6 +640,19 @@ test('stepDiff 沿 diffPaths 循环跳转', () => {
   eq(view.stepDiff(-1), 1, '反向应绕到最后一处')
 })
 
+test('初始状态先往回跳应到最后一处', () => {
+  const { view } = mountDiff('{"a":1,"b":2}', '{"a":9,"b":8}')
+  eq(view.stepDiff(-1), 1, '初始往回应到最后一处，而不是倒数第二处')
+})
+
+test('syncDiffCursor 按序号跳转，-1 清除标记', () => {
+  const { view, container } = mountDiff('{"a":1,"b":2}', '{"a":9,"b":8}')
+  eq(view.syncDiffCursor(1), 1)
+  eq(container.querySelector('.node.is-current-diff').dataset.path, '$.b')
+  eq(view.syncDiffCursor(-1), -1)
+  eq(container.querySelectorAll('.node.is-current-diff').length, 0)
+})
+
 test('stepDiff 给当前差异加标记，且只有一个', () => {
   const { view, container } = mountDiff('{"a":1,"b":2}', '{"a":9,"b":8}')
   view.stepDiff(1)

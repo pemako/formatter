@@ -311,6 +311,8 @@ function paintText(node, plain, opts) {
   const options = opts || {}
   const html = emit(node, { compact: options.compact, html: true })
 
+  // 常规文本视图走虚拟滚动，不能带着对比模式的自然流样式
+  dom.outputCode.classList.remove('is-split')
   textLines.plain = plain.split('\n')
   textLines.html = html.split('\n')
   textLines.sep = '\n'
@@ -378,6 +380,9 @@ function clearText() {
   textLines.html = []
   textLines.sep = '\n'
   textFirst = -1
+  diffSplitShown = 0
+  // 分栏的样式类也必须一并清掉，否则格式化模式的虚拟滚动会被它破坏
+  dom.outputCode.classList.remove('is-split')
   dom.outputCode.textContent = ''
   dom.outputCode.style.transform = ''
   dom.textSizer.style.height = ''
@@ -447,10 +452,12 @@ async function withBusy(job, label, opts) {
 /* ══ 偏好持久化 ═════════════════════════════════════ */
 
 /**
- * 上次用的模式。不在 loadPrefs 里直接切 —— switchMode 会触发解析与渲染，
- * 那时候分栏比例、行号这些还没初始化完。留到启动流程末尾再应用。
+ * 上次用的模式与视图。不在 loadPrefs 里直接切 —— switchMode 会触发解析与渲染，
+ * 那时候分栏比例、行号这些还没初始化完；而且先切换会触发 savePrefs，把还没
+ * 恢复的偏好覆盖掉。留到启动流程末尾，等所有偏好都就位后再应用。
  */
 let savedMode = null
+let savedView = null
 
 function loadPrefs() {
   let prefs = {}
@@ -468,7 +475,7 @@ function loadPrefs() {
   else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
     document.documentElement.dataset.theme = 'dark'
   }
-  if (prefs.view === 'text') switchView('text')
+  if (prefs.view === 'text' || prefs.view === 'tree') savedView = prefs.view
   if (typeof prefs.paneRatio === 'number') state.paneRatio = prefs.paneRatio
   if (typeof prefs.splitRatio === 'number') state.splitRatio = prefs.splitRatio
   if (prefs.diffFormat) dom.diffFormat.value = prefs.diffFormat
@@ -1118,6 +1125,9 @@ const DIFF_FOLD = '\u22ef' // ⋯
 /** 文本视图里每处差异的行号（受「只看差异」过滤影响）。 */
 let diffTextJumps = []
 
+/** 分栏实际渲染出来的行数（超过上限会被截断，跳转时要据此判断目标是否可见）。 */
+let diffSplitShown = 0
+
 /**
  * 把统一 diff 文本交给文本视图。
  *
@@ -1174,6 +1184,8 @@ function paintDiffText() {
     return
   }
 
+  diffSplitShown = 0
+
   textLines.plain = plain
   textLines.html = html
   textLines.sep = '' // 每行已是块级元素，再插换行会多出空行
@@ -1205,6 +1217,7 @@ function paintDiffSplit(plain, html) {
 
   const over = html.length - SPLIT_ROW_LIMIT
   const shown = over > 0 ? html.slice(0, SPLIT_ROW_LIMIT) : html
+  diffSplitShown = shown.length
   dom.outputCode.innerHTML = shown.join('')
 
   if (over > 0) {
@@ -1229,8 +1242,9 @@ function diffPlainText() {
 }
 
 /**
- * 差异跳转。两个视图共用一套序号 —— unified() 的 jumps 与 diff() 的
+ * 差异跳转。两个视图共用同一套序号 —— unified() 的 jumps 与 diff() 的
  * diffPaths 顺序、长度都一致，所以「第 i / n 处」在树里和文本里指同一处。
+ * 游标只记在 diffCursor 一处，树视图按它同步，不再各自维护自己的下标。
  */
 let diffCursor = -1
 
@@ -1241,40 +1255,53 @@ function stepDiff(delta) {
     return
   }
 
-  diffCursor = (diffCursor + delta + total) % total
+  // 还没跳过时按方向取首 / 尾，不能直接套 (x + delta + n) % n：
+  // -1 往回走会被算成倒数第二处
+  if (diffCursor < 0) diffCursor = delta < 0 ? total - 1 : 0
+  else diffCursor = (diffCursor + delta + total) % total
 
   if (state.view === 'text') {
-    const line = diffTextJumps[diffCursor]
-    // 被「只看差异」折叠掉的目标（理论上不会有，差异行一定保留）
-    if (line >= 0) {
-      if (dom.outputCode.classList.contains('is-split')) {
-        // 分栏折行后行高不一致，算不出像素位置，直接让那个元素滚进视野
-        const rows = dom.outputCode.querySelectorAll(':scope > .dl')
-        const el = rows[line]
-        if (el) {
-          el.scrollIntoView({ block: 'center' })
-          markCurrentRow(el)
-        }
-      } else {
-        const lh = textRowHeight()
-        // 让目标行大致居中，滚动后由 scroll 事件触发重绘
-        dom.output.scrollTop = Math.max(
-          0,
-          line * lh - dom.output.clientHeight / 2,
-        )
-        paintTextRows(true)
-        highlightDiffLine(line)
-      }
+    if (!jumpTextDiff(diffCursor)) {
+      markCurrentRow(null)
+      toast(t('diff.jumpHidden'))
     }
   } else {
-    tree.stepDiff(delta)
-    diffCursor = tree.diffIndex
+    tree.syncDiffCursor(diffCursor)
   }
 
   dom.diffPos.textContent = t('diff.jumpHint', {
     i: diffCursor + 1,
     n: total,
   })
+}
+
+/**
+ * 文本视图里跳到第 index 处差异。目标不在当前渲染出来的行里（例如分栏被
+ * 截断）时返回 false，由调用方给出反馈。
+ */
+function jumpTextDiff(index) {
+  if (!lastDiff || index < 0 || index >= diffTextJumps.length) return false
+  const line = diffTextJumps[index]
+  // 被「只看差异」折叠掉的目标（理论上不会有，差异行一定保留）
+  if (line === undefined || line < 0) return false
+
+  if (dom.outputCode.classList.contains('is-split')) {
+    // 分栏折行后行高不一致，算不出像素位置，直接让那个元素滚进视野
+    if (line >= diffSplitShown) return false
+    const rows = dom.outputCode.querySelectorAll(':scope > .dl')
+    const el = rows[line]
+    if (!el) return false
+    el.scrollIntoView({ block: 'center' })
+    markCurrentRow(el)
+    return true
+  }
+
+  const lh = textRowHeight()
+  // 让目标行大致居中，滚动后由 scroll 事件触发重绘
+  dom.output.scrollTop = Math.max(0, line * lh - dom.output.clientHeight / 2)
+  paintTextRows(true)
+  highlightDiffLine(line)
+  return true
 }
 
 /** 标记当前跳到的那一行，并清掉上一次的。 */
@@ -1316,8 +1343,8 @@ function switchMode(mode, opts) {
   dom.search.value = ''
 
   if (mode === 'diff') {
-    // 对比模式只有树形一个视图
-    switchView('tree')
+    // 沿用当前视图（启动时传入存储的偏好），不要硬编码成树形
+    switchView(options.view || state.view, { silent: options.silent })
     updateDiffStats()
     if (dom.inputA.value.trim() && dom.inputB.value.trim()) doDiff()
     else setStatus('idle', t('badge.idle'), t('diff.needBoth'))
@@ -1337,7 +1364,8 @@ function switchMode(mode, opts) {
 
 /* ══ 视图切换 ═══════════════════════════════════════ */
 
-function switchView(view) {
+function switchView(view, opts) {
+  const options = opts || {}
   state.view = view
   dom.workspace.dataset.view = view
 
@@ -1352,15 +1380,23 @@ function switchView(view) {
   if (state.mode === 'diff') {
     syncRatio() // 树形与分栏文本用的分栏比例不同
     if (lastDiff) {
-      if (view === 'text') paintDiffText()
-      else if (rendered.tree !== lastDiff.tree) {
-        tree.render(lastDiff.tree)
-        tree.setDiffPaths(lastDiff.diffPaths)
-        tree.setDiffOnly(dom.diffOnly.checked)
-        rendered.tree = lastDiff.tree
+      if (view === 'text') {
+        paintDiffText()
+        // 切回来时把当前那一处标出来，序号与另一个视图保持一致
+        if (diffCursor >= 0 && !jumpTextDiff(diffCursor)) {
+          markCurrentRow(null)
+        }
+      } else {
+        if (rendered.tree !== lastDiff.tree) {
+          tree.render(lastDiff.tree)
+          tree.setDiffPaths(lastDiff.diffPaths)
+          tree.setDiffOnly(dom.diffOnly.checked)
+          rendered.tree = lastDiff.tree
+        }
+        tree.syncDiffCursor(diffCursor)
       }
     }
-    savePrefs()
+    if (!options.silent) savePrefs()
     return
   }
 
@@ -1384,7 +1420,7 @@ function switchView(view) {
       runSearch()
     }
   }
-  savePrefs()
+  if (!options.silent) savePrefs()
 }
 
 /* ══ 窄屏的面板切换 ═════════════════════════════════ */
@@ -1916,7 +1952,10 @@ $('diff-prev').addEventListener('click', () => stepDiff(-1))
 dom.diffOnly.addEventListener('change', () => {
   tree.setDiffOnly(dom.diffOnly.checked)
   // 文本视图的过滤是重算行数组，不是 CSS 隐藏 —— 虚拟滚动要按新的行数记账
-  if (state.mode === 'diff' && state.view === 'text') paintDiffText()
+  if (state.mode === 'diff' && state.view === 'text') {
+    paintDiffText()
+    if (diffCursor >= 0 && !jumpTextDiff(diffCursor)) markCurrentRow(null)
+  }
 })
 
 dom.diffSplit.addEventListener('change', () => {
@@ -2098,7 +2137,6 @@ document.addEventListener('keydown', (event) => {
       }
       break
     case 's':
-      if (state.mode === 'diff') break // 对比模式没有可下载的输出
       event.preventDefault()
       $('btn-download').click()
       break
@@ -2114,7 +2152,12 @@ syncRatio()
 initSplitter()
 renderGutter()
 updateInputStats()
-// 模式放最后：switchMode 会触发解析与渲染，得等上面都就绪
-if (savedMode) switchMode(savedMode, { silent: true })
+// 模式和视图放最后：switchMode 会触发解析与渲染，得等上面都就绪。
+// 加载偏好期间用 silent，避免把还没完全恢复的设置写回存储。
+if (savedMode) {
+  switchMode(savedMode, { silent: true, view: savedView || state.view })
+} else if (savedView) {
+  switchView(savedView, { silent: true })
+}
 if (state.mode === 'diff') dom.inputA.focus()
 else dom.input.focus()

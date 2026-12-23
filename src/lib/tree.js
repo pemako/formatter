@@ -560,24 +560,49 @@ class TreeView {
     this.diffIndex = -1
   }
 
-  /** 跳到第 delta 步之后的差异（delta 为 +1 / -1），返回当前序号。 */
-  stepDiff(delta) {
-    if (!this.diffPaths || !this.diffPaths.length) return -1
+  /**
+   * 跳到指定序号的差异并标出来。index 为 -1 时只清掉当前标记。
+   * 应用层用它让两个视图共用同一个差异游标，不必各自维护下标。
+   */
+  syncDiffCursor(index) {
+    this.container
+      .querySelectorAll('.node.is-current-diff')
+      .forEach((el2) => el2.classList.remove('is-current-diff'))
 
-    const n = this.diffPaths.length
-    this.diffIndex = (this.diffIndex + delta + n) % n
+    if (
+      index < 0 ||
+      !this.diffPaths ||
+      !this.diffPaths.length ||
+      index >= this.diffPaths.length
+    ) {
+      this.diffIndex = -1
+      return -1
+    }
 
-    const nodeEl = this.reveal(this.diffPaths[this.diffIndex])
+    this.diffIndex = index
+    const nodeEl = this.reveal(this.diffPaths[index])
     if (nodeEl) {
-      this.container
-        .querySelectorAll('.node.is-current-diff')
-        .forEach((el2) => el2.classList.remove('is-current-diff'))
       nodeEl.classList.add('is-current-diff')
       nodeEl
         .querySelector(':scope > .node-row')
         .scrollIntoView({ block: 'center', behavior: 'smooth' })
     }
     return this.diffIndex
+  }
+
+  /** 跳到第 delta 步之后的差异（delta 为 +1 / -1），返回当前序号。 */
+  stepDiff(delta) {
+    if (!this.diffPaths || !this.diffPaths.length) return -1
+
+    const n = this.diffPaths.length
+    // 还没跳过时不能直接套取模：-1 往回走会被算成倒数第二处
+    const next =
+      this.diffIndex < 0
+        ? delta < 0
+          ? n - 1
+          : 0
+        : (this.diffIndex + delta + n) % n
+    return this.syncDiffCursor(next)
   }
 
   /** 「只看差异」：靠 CSS 过滤，不重建 DOM。 */
